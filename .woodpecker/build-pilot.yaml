@@ -1,0 +1,11 @@
+# Isolated CI pilot; no deploy, no production secrets or host mounts.
+when:
+  - event: [push, manual]
+    branch: ci/woodpecker-build-pilot
+steps:
+  - name: build
+    image: mcr.microsoft.com/dotnet/sdk:10.0
+    commands:
+      - "dotnet restore NeverfadePos.Api/NeverfadePos.Api.csproj"
+      - "dotnet publish NeverfadePos.Api/NeverfadePos.Api.csproj --configuration Release --no-restore --output /tmp/woodpecker-publish"
+      - "test -s /tmp/woodpecker-publish/NeverfadePos.Api.dll"
