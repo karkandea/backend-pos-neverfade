@@ -21,7 +21,7 @@ public sealed class S0PostgresFactAttribute : TheoryAttribute
     public S0PostgresFactAttribute()
     {
         if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("NF_S0_TEST_DB")))
-            Skip = "Requires disposable schema in existing rehearsal database.";
+            Skip = "Requires explicitly selected retired cash-gate fixture database.";
     }
 }
 public sealed class S0RealApiMatrix(ITestOutputHelper output)
@@ -29,10 +29,12 @@ public sealed class S0RealApiMatrix(ITestOutputHelper output)
     private static string SafeConnection()
     {
         var c = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("NF_S0_TEST_DB"));
-        if (c.Host != "127.0.0.1" || c.Database != "neverfade_s2_latest_rehearsal" ||
-            !(c.SearchPath ?? "").StartsWith("nf_s0_uat_", StringComparison.Ordinal) ||
-            c.Username != c.SearchPath || c.Pooling)
-            throw new InvalidOperationException("Refusing non-isolated rehearsal connection.");
+        // Reuse only the retired, dedicated cash-gate database and its existing application role.
+        // Do not target the public environment, create a new DB/schema, or use an admin role.
+        if (c.Host is not ("/var/run/postgresql" or "127.0.0.1") ||
+            c.Database != "neverfade_s2_cash_gate" || c.Username != "neverfade_s1_qa" ||
+            (!string.IsNullOrEmpty(c.SearchPath) && c.SearchPath != "public") || c.Pooling)
+            throw new InvalidOperationException("Refusing connection outside the existing cash-gate fixture.");
         return c.ConnectionString;
     }
     private sealed class Factory(string conn) : WebApplicationFactory<Program>
