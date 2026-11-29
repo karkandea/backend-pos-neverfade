@@ -1,0 +1,9 @@
+when:
+  - event: manual
+steps:
+  - name: backend-verify
+    image: mcr.microsoft.com/dotnet/sdk:10.0
+    commands:
+      - dotnet restore NeverfadePos.slnx
+      - dotnet build NeverfadePos.slnx --configuration Release --no-restore
+      - dotnet test NeverfadePos.Api.Tests/NeverfadePos.Api.Tests.csproj --configuration Release --no-build --logger "console;verbosity=normal"
