@@ -21,7 +21,7 @@ public sealed class S0PostgresFactAttribute : TheoryAttribute
     public S0PostgresFactAttribute()
     {
         if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("NF_S0_TEST_DB")))
-            Skip = "Requires explicitly selected retired cash-gate fixture database.";
+            Skip = "Requires the job-local Woodpecker PostgreSQL fixture.";
     }
 }
 public sealed class S0RealApiMatrix(ITestOutputHelper output)
@@ -29,12 +29,11 @@ public sealed class S0RealApiMatrix(ITestOutputHelper output)
     private static string SafeConnection()
     {
         var c = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("NF_S0_TEST_DB"));
-        // Reuse only the retired, dedicated cash-gate database and its existing application role.
-        // Do not target the public environment, create a new DB/schema, or use an admin role.
-        if (c.Host is not ("/var/run/postgresql" or "127.0.0.1") ||
-            c.Database != "neverfade_s2_cash_gate" || c.Username != "neverfade_s1_qa" ||
-            (!string.IsNullOrEmpty(c.SearchPath) && c.SearchPath != "public") || c.Pooling)
-            throw new InvalidOperationException("Refusing connection outside the existing cash-gate fixture.");
+        // Only the job-local Woodpecker fixture is allowed. Never use a host or app database.
+        if (c.Host != "s0-postgres" || c.Database != "neverfade_s0_ci" ||
+            c.Username != "nf_s0_ci" || c.Pooling ||
+            (!string.IsNullOrEmpty(c.SearchPath) && c.SearchPath != "public"))
+            throw new InvalidOperationException("Refusing connection outside the CI-only fixture.");
         return c.ConnectionString;
     }
     private sealed class Factory(string conn) : WebApplicationFactory<Program>

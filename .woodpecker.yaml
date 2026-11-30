@@ -1,9 +1,23 @@
 when:
   - event: manual
+services:
+  - name: s0-postgres
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: neverfade_s0_ci
+      POSTGRES_USER: nf_s0_ci
+      POSTGRES_PASSWORD: ci-fixture-only-not-a-secret
+    resources:
+      limits:
+        memory: 512Mi
+        cpu: 1
 steps:
   - name: backend-verify
     image: mcr.microsoft.com/dotnet/sdk:10.0
+    environment:
+      NF_S0_TEST_DB: "Host=s0-postgres;Database=neverfade_s0_ci;Username=nf_s0_ci;Password=ci-fixture-only-not-a-secret;Pooling=false;Timeout=5"
     commands:
       - dotnet restore NeverfadePos.slnx
       - dotnet build NeverfadePos.slnx --configuration Release --no-restore
-      - dotnet test NeverfadePos.Api.Tests/NeverfadePos.Api.Tests.csproj --configuration Release --no-build --logger "console;verbosity=normal"
+      - dotnet test NeverfadePos.Api.Tests/NeverfadePos.Api.Tests.csproj --configuration Release --no-build --filter 'FullyQualifiedName!~S0RealApiMatrix' --logger "console;verbosity=normal"
+      - dotnet test NeverfadePos.Api.Tests/NeverfadePos.Api.Tests.csproj --configuration Release --no-build --filter 'FullyQualifiedName~S0RealApiMatrix' --logger "console;verbosity=detailed"
