@@ -41,6 +41,7 @@ public sealed partial class AdvancedRetailApiTests
         Assert.False(quote.StockReserved);
         Assert.Equal("quoted", quote.Status);
         Assert.Equal("Grosir", Assert.Single(quote.Lines).PriceLevelName);
+        Assert.True(Guid.TryParse(quote.Lines[0].LineKey, out _));
         Assert.Equal(80m, quote.Lines[0].UnitPrice);
         Assert.Equal(6m, quote.Lines[0].Quantity);
         var read = await owner.GetFromJsonAsync<SaleQuoteResponseDto>($"/api/v2/sales/quotes/{quote.QuoteId}");
@@ -98,6 +99,30 @@ public sealed partial class AdvancedRetailApiTests
         });
         Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
         Assert.Contains("QUOTE_STOCK_INSUFFICIENT", await response.Content.ReadAsStringAsync());
+        await AssertStockAsync(factory, priced.Product.Id, priced.Variant.Id, 10, 10);
+    }
+
+    [Fact]
+    public async Task Quote_RejectsDuplicateLineKeys()
+    {
+        await using var factory = new AdvancedRetailFactory();
+        await EnableFashionRetailAsync(factory);
+        using var owner = await AuthClientAsync(factory, "owner");
+        var priced = await CreatePricedVariantAsync(owner, "S2-QUOTE-DUP-LINEKEY");
+        var outlet = Assert.Single((await owner.GetFromJsonAsync<List<OutletDto>>("/api/outlets"))!);
+        owner.DefaultRequestHeaders.Add("X-Outlet-Id", outlet.Id.ToString());
+        var duplicate = Guid.NewGuid().ToString("N");
+        var response = await owner.PostAsJsonAsync("/api/v2/sales/quotes", new
+        {
+            outletId = outlet.Id,
+            lines = new[]
+            {
+                new { productId = priced.Product.Id, variantId = priced.Variant.Id, lineKey = duplicate, quantity = 1m },
+                new { productId = priced.Product.Id, variantId = priced.Variant.Id, lineKey = duplicate, quantity = 1m }
+            }
+        });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
+        Assert.Contains("QUOTE_LINE_KEY_INVALID", await response.Content.ReadAsStringAsync());
         await AssertStockAsync(factory, priced.Product.Id, priced.Variant.Id, 10, 10);
     }
 

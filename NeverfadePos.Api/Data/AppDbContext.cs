@@ -78,6 +78,12 @@ public class AppDbContext : DbContext
         modelBuilder.Entity<PriceLevel>()
             .Property(x => x.AllowBelowMinimum)
             .HasDefaultValue(false);
+        modelBuilder.Entity<TransactionItem>(entity =>
+        {
+            entity.Property(x => x.LineKey).HasMaxLength(64).HasDefaultValue("");
+            entity.HasIndex(x => new { x.TransactionId, x.LineKey })
+                .IsUnique().HasFilter("\"LineKey\" <> ''");
+        });
 
         ApplyTenantFilters(modelBuilder);
     }

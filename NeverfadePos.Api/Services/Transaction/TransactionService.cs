@@ -171,11 +171,14 @@ public sealed class TransactionService(
             }
         }
 
-        var resolvedItems =
-            new List<ResolvedTransactionItem>();
+        var resolvedItems = new List<ResolvedTransactionItem>();
+        var lineKeys = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var item in request.Items)
         {
+            var lineKey = item.LineKey ?? Guid.NewGuid().ToString("N");
+            if (lineKey.Length > 64 || !Guid.TryParse(lineKey, out _) || !lineKeys.Add(lineKey))
+                throw new InvalidOperationException("Line key transaksi tidak valid atau duplikat.");
             var resolved = await retailSaleResolver.ResolveAsync(
                 item.Id,
                 item.Qty,
@@ -206,7 +209,8 @@ public sealed class TransactionService(
                     resolved.PriceLevelId,
                     resolved.PriceLevelName,
                     resolved.Subtotal,
-                    item.Note?.Trim() ?? string.Empty));
+                    item.Note?.Trim() ?? string.Empty,
+                    lineKey));
         }
 
         var subtotal =
@@ -383,6 +387,8 @@ public sealed class TransactionService(
                     PriceLevelName =
                         item.PriceLevelName,
 
+                    LineKey = item.LineKey,
+
                     Qty =
                         item.Qty,
 
@@ -487,7 +493,8 @@ public sealed class TransactionService(
             Guid? PriceLevelId,
             string PriceLevelName,
             decimal Subtotal,
-            string Note);
+            string Note,
+            string LineKey);
 
     private static System.Linq.Expressions.Expression<
         Func<
@@ -518,6 +525,7 @@ public sealed class TransactionService(
                         BasePrice = i.BasePrice > 0m ? i.BasePrice : i.HargaJual,
                         PriceLevelId = i.PriceLevelId,
                         PriceLevelName = i.PriceLevelName,
+                        LineKey = i.LineKey,
                         Qty = i.Qty,
                         Quantity = i.Quantity > 0m ? i.Quantity : i.Qty,
                         ProductType = i.ProductType,
@@ -573,6 +581,7 @@ public sealed class TransactionService(
                         BasePrice = i.BasePrice > 0m ? i.BasePrice : i.HargaJual,
                         PriceLevelId = i.PriceLevelId,
                         PriceLevelName = i.PriceLevelName,
+                        LineKey = i.LineKey,
                         Qty = i.Qty,
                         Quantity = i.Quantity > 0m ? i.Quantity : i.Qty,
                         ProductType = i.ProductType,

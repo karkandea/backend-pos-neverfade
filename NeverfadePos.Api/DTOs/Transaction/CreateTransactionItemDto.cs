@@ -28,4 +28,7 @@ public sealed class CreateTransactionItemDto
 
     [StringLength(500)]
     public string? Note { get; set; }
+
+    // Internal metadata set only by the server's immutable quote snapshot.
+    internal string? LineKey { get; set; }
 }

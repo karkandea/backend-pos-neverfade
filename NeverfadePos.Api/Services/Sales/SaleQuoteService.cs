@@ -49,10 +49,15 @@ public sealed class SaleQuoteService(
             throw new TenantApiException(404, "QUOTE_CUSTOMER_NOT_FOUND", "Pelanggan tidak ditemukan.");
 
         var lines = new List<SaleQuoteLineDto>(request.Lines.Count);
+        var lineKeys = new HashSet<string>(StringComparer.Ordinal);
         var stockChecks = new List<(ProductEntity Product, ProductVariant? Variant,
             decimal Quantity, int AvailableStock, int? VariantAvailableStock)>();
         foreach (var line in request.Lines)
         {
+            var lineKey = string.IsNullOrWhiteSpace(line.LineKey)
+                ? Guid.NewGuid().ToString("N") : line.LineKey.Trim();
+            if (lineKey.Length > 64 || !Guid.TryParse(lineKey, out _) || !lineKeys.Add(lineKey))
+                throw Invalid("QUOTE_LINE_KEY_INVALID", "lineKey harus unik dan berupa UUID.");
             if (line.Quantity <= 0 || line.Quantity > 1_000_000m)
                 throw Invalid("QUOTE_QUANTITY_INVALID", "Jumlah item tidak valid.");
             var resolved = await pricing.ResolveAsync(
@@ -64,6 +69,7 @@ public sealed class SaleQuoteService(
                 resolved.AvailableStock, resolved.VariantAvailableStock));
             lines.Add(new SaleQuoteLineDto
             {
+                LineKey = lineKey,
                 ProductId = resolved.Product.Id,
                 VariantId = resolved.Variant?.Id,
                 PriceLevelId = resolved.PriceLevelId,

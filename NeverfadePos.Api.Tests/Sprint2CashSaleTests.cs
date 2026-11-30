@@ -83,6 +83,48 @@ public sealed partial class AdvancedRetailApiTests
     }
 
     [Fact]
+    public async Task CashCommit_PreservesUniqueLineKeysForRepeatedProductLines()
+    {
+        await using var factory = new AdvancedRetailFactory();
+        await EnableFashionRetailAsync(factory);
+        using var owner = await AuthClientAsync(factory, "owner");
+        var priced = await CreatePricedVariantAsync(owner, "S2-CASH-LINEKEY");
+        var outlet = Assert.Single((await owner.GetFromJsonAsync<List<OutletDto>>("/api/outlets"))!);
+        owner.DefaultRequestHeaders.Add("X-Outlet-Id", outlet.Id.ToString());
+        var firstLineKey = Guid.NewGuid().ToString("N");
+        var secondLineKey = Guid.NewGuid().ToString("N");
+
+        var quoteResponse = await owner.PostAsJsonAsync("/api/v2/sales/quotes", new
+        {
+            outletId = outlet.Id,
+            lines = new[]
+            {
+                new { productId = priced.Product.Id, variantId = priced.Variant.Id,
+                    lineKey = firstLineKey, quantity = 1m, note = "Baris satu" },
+                new { productId = priced.Product.Id, variantId = priced.Variant.Id,
+                    lineKey = secondLineKey, quantity = 1m, note = "Baris dua" }
+            }
+        });
+        Assert.Equal(HttpStatusCode.OK, quoteResponse.StatusCode);
+        var quote = (await quoteResponse.Content.ReadFromJsonAsync<SaleQuoteResponseDto>())!.Data;
+        Assert.Equal(2, quote.Lines.Count);
+        Assert.Equal(new[] { firstLineKey, secondLineKey }, quote.Lines.Select(x => x.LineKey));
+        Assert.Equal(2, quote.Lines.Select(x => x.LineKey).Distinct().Count());
+
+        owner.DefaultRequestHeaders.Add("Idempotency-Key", Guid.NewGuid().ToString("N"));
+        var commit = await owner.PostAsJsonAsync("/api/v2/sales/cash", new
+        {
+            quoteId = quote.QuoteId, quoteVersion = quote.QuoteVersion, amountReceived = quote.Total
+        });
+        Assert.Equal(HttpStatusCode.OK, commit.StatusCode);
+        var sale = (await commit.Content.ReadFromJsonAsync<CashSaleResponseDto>())!;
+        Assert.Equal(2, sale.Data.Items.Count);
+        Assert.Equal(new[] { firstLineKey, secondLineKey }, sale.Data.Items.Select(x => x.LineKey));
+        Assert.Equal(new[] { "Baris satu", "Baris dua" }, sale.Data.Items.Select(x => x.Note));
+        await AssertStockAsync(factory, priced.Product.Id, priced.Variant.Id, 8, 8);
+    }
+
+    [Fact]
     public async Task CashCommitRecovery_UnknownOrInvalidKeyCannotClaimSuccess_AndOtherOutletIsIsolated()
     {
         await using var factory = new AdvancedRetailFactory();

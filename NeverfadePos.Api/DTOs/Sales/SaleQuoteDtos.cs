@@ -19,6 +19,7 @@ public sealed class SaleQuoteLineRequestDto
     public Guid ProductId { get; set; }
     public Guid? VariantId { get; set; }
     public Guid? PriceLevelId { get; set; }
+    [MaxLength(64)] public string? LineKey { get; set; }
     public decimal Quantity { get; set; }
     [StringLength(500)]
     public string? Note { get; set; }
@@ -26,6 +27,7 @@ public sealed class SaleQuoteLineRequestDto
 
 public sealed class SaleQuoteLineDto
 {
+    public string LineKey { get; set; } = string.Empty;
     public Guid ProductId { get; set; }
     public Guid? VariantId { get; set; }
     public Guid? PriceLevelId { get; set; }

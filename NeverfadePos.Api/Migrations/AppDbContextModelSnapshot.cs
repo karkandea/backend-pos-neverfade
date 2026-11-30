@@ -2423,6 +2423,12 @@ namespace NeverfadePos.Api.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
+                    b.Property<string>("LineKey")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasDefaultValue("");
+
                     b.Property<Guid>("ProductId")
                         .HasColumnType("uuid");
 
@@ -2479,6 +2485,10 @@ namespace NeverfadePos.Api.Migrations
                     b.HasIndex("TenantId");
 
                     b.HasIndex("TransactionId");
+
+                    b.HasIndex("TransactionId", "LineKey")
+                        .IsUnique()
+                        .HasFilter("\"LineKey\" <> ''");
 
                     b.ToTable("transaction_items", null, t =>
                         {

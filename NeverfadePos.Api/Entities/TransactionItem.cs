@@ -27,6 +27,8 @@ public class TransactionItem : BaseEntity
 
     public string PriceLevelName { get; set; } = string.Empty;
 
+    public string LineKey { get; set; } = string.Empty;
+
     public int Qty { get; set; }
 
     public decimal Quantity { get; set; }

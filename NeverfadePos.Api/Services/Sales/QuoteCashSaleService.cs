@@ -177,6 +177,8 @@ public sealed class QuoteCashSaleService(
                 Id = line.ProductId,
                 ProductVariantId = line.VariantId,
                 PriceLevelId = line.RequestedPriceLevelId,
+                LineKey = string.IsNullOrWhiteSpace(line.LineKey)
+                    ? Guid.NewGuid().ToString("N") : line.LineKey,
                 Nama = line.ProductName,
                 HargaJual = line.UnitPrice,
                 Qty = 1,
