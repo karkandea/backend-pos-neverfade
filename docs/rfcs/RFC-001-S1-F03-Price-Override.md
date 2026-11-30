@@ -1,25 +1,25 @@
 # RFC-001: S1 F03 — Price Override Policy
 
-**Status:** Pending product decision
+**Status:** Implementation basis
 **Date:** 2026-11-30
 **Scope:** Neverfade POS, Fashion/General Retail checkout
 
 ## Context
 
-The S0 handoff lists S1 F03 as price override. The current BRD v2 says a cashier must not be able to type an arbitrary selling price, and the Phase 3E scope excludes free-form custom unit-price override.
+The S0 handoff lists S1 F03 as price override at checkout. The BRD restricts cashiers from typing arbitrary selling prices. The decision log assigns price-affecting policy ownership to the owner; an admin may change it only when delegated.
 
-These statements can coexist only if the override actor and control model are explicit.
+The override is a POS checkout capability, not permission for the cashier role to edit prices.
 
-## Decision options
+## Agreed implementation boundary
 
-1. **Keep current BRD:** no free-form override. Cashiers select configured price levels only; defer F03.
-2. **Privileged override:** allow owner/admin only to set a per-line price; cashier remains unable to edit price. Require a reason and persist reference price, final price, actor, and timestamp. Supervisor approval/audit workflow remains in S2.
-3. **Cashier override with approval:** allow a cashier to request a price change, but require an authorized supervisor to approve before quote/commit. This expands S1 and requires the BRD and approval workflow to be updated.
-
-## Recommendation
-
-Option 2 is the smallest interpretation that satisfies the S1 handoff while preserving the BRD's cashier restriction. Do not enable cashier overrides. Do not accept client-supplied prices without server-side role validation and quote revalidation.
+- Owner can use a per-line price override.
+- Owner can explicitly delegate the capability to admin.
+- Cashier cannot set or submit an arbitrary price.
+- Every override requires a reason and records actor, reference price, final price, quote/line identity, and timestamp.
+- No price-delta limit is assumed until the owner defines one.
+- No supervisor-approval flow is added to S1; approval workflow remains a later S2 concern.
+- API validates the actor and quote snapshot. A client-supplied price alone is never trusted.
 
 ## Release gate
 
-No F03 override code or migration should be merged/deployed until Product confirms option 1, 2, or 3 and updates the normative requirement if needed.
+F03 must pass backend/API tests and migration rehearsal. It is not deployable until the S0 restore and real-API gates are green.
