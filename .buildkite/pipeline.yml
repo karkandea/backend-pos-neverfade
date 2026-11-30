@@ -1,4 +1,4 @@
-# Hosted Buildkite CI. Build/test/publish only; never deploy from this pipeline.
+# Buildkite Hosted Agents pilot. Build/test/publish only; no deployment.
 agents:
   queue: "linux-small"
 env:
