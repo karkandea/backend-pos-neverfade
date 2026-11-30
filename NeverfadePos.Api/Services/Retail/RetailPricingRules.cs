@@ -6,7 +6,8 @@ public sealed record RetailPriceCandidate(
     int SortOrder,
     Guid? ProductVariantId,
     decimal MinQuantity,
-    decimal UnitPrice);
+    decimal UnitPrice,
+    bool AllowBelowMinimum = false);
 
 public sealed record RetailPriceResolution(
     decimal BasePrice,
@@ -44,13 +45,15 @@ public static class RetailPricingRules
         decimal basePrice,
         Guid? variantId,
         Guid priceLevelId,
+        decimal quantity,
         IEnumerable<RetailPriceCandidate> candidates,
         out RetailPriceResolution resolution)
     {
         var candidate = EffectiveCandidates(variantId, candidates)
             .FirstOrDefault(x => x.PriceLevelId == priceLevelId);
 
-        if (candidate is null)
+        if (candidate is null ||
+            (quantity < candidate.MinQuantity && !candidate.AllowBelowMinimum))
         {
             resolution = new RetailPriceResolution(basePrice, basePrice, null, string.Empty, null);
             return false;

@@ -107,14 +107,16 @@ public sealed class RetailSaleResolver(
                 (x.ProductVariantId == null || x.ProductVariantId == variantId))
             .Select(x => new RetailPriceCandidate(
                 x.PriceLevelId, x.PriceLevel!.Name, x.PriceLevel.SortOrder,
-                x.ProductVariantId, x.MinQuantity, x.UnitPrice))
+                x.ProductVariantId, x.MinQuantity, x.UnitPrice,
+                x.PriceLevel!.AllowBelowMinimum))
             .ToListAsync(cancellationToken);
 
         RetailPriceResolution price;
         if (requestedPriceLevelId.HasValue)
         {
             if (!RetailPricingRules.TryResolveManual(
-                basePrice, variant?.Id, requestedPriceLevelId.Value, candidates, out price))
+                basePrice, variant?.Id, requestedPriceLevelId.Value,
+                resolvedQuantity, candidates, out price))
                 throw Invalid("PRICE_LEVEL_NOT_AVAILABLE",
                     "Level harga yang dipilih tidak tersedia untuk item ini.");
         }

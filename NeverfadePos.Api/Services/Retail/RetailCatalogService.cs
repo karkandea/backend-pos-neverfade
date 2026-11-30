@@ -274,7 +274,8 @@ public sealed class RetailCatalogService(
             Code = code,
             Name = name,
             SortOrder = request.SortOrder,
-            Active = true
+            Active = true,
+            AllowBelowMinimum = request.AllowBelowMinimum ?? false
         };
         db.PriceLevels.Add(entity);
         await db.SaveChangesAsync(cancellationToken);
@@ -296,6 +297,7 @@ public sealed class RetailCatalogService(
         entity.Name = RequireText(request.Name, "Nama level harga wajib diisi.");
         entity.SortOrder = request.SortOrder;
         entity.Active = request.Active;
+        entity.AllowBelowMinimum = request.AllowBelowMinimum ?? entity.AllowBelowMinimum;
         await db.SaveChangesAsync(cancellationToken);
         return MapLevel(entity);
     }
@@ -519,7 +521,8 @@ public sealed class RetailCatalogService(
         Code = x.Code,
         Name = x.Name,
         SortOrder = x.SortOrder,
-        Active = x.Active
+        Active = x.Active,
+        AllowBelowMinimum = x.AllowBelowMinimum
     };
 
     private static ProductPriceDto MapPrice(ProductPrice x) => new()
@@ -531,6 +534,7 @@ public sealed class RetailCatalogService(
         PriceLevelCode = x.PriceLevel?.Code ?? string.Empty,
         PriceLevelName = x.PriceLevel?.Name ?? string.Empty,
         PriceLevelSortOrder = x.PriceLevel?.SortOrder ?? 0,
+        PriceLevelAllowBelowMinimum = x.PriceLevel?.AllowBelowMinimum ?? false,
         MinQuantity = x.MinQuantity,
         UnitPrice = x.UnitPrice
     };

@@ -75,6 +75,9 @@ public class AppDbContext : DbContext
         base.OnModelCreating(modelBuilder);
 
         modelBuilder.ApplyConfigurationsFromAssembly(typeof(AppDbContext).Assembly);
+        modelBuilder.Entity<PriceLevel>()
+            .Property(x => x.AllowBelowMinimum)
+            .HasDefaultValue(false);
 
         ApplyTenantFilters(modelBuilder);
     }

@@ -167,6 +167,21 @@ public sealed partial class AdvancedRetailApiTests
     }
 
     [Fact]
+    public async Task CashCheckout_RejectsManualTierBelowThresholdWhenNotConfigured()
+    {
+        await using var factory = new AdvancedRetailFactory();
+        await EnableFashionRetailAsync(factory);
+        using var owner = await AuthClientAsync(factory, "owner");
+        var setup = await CreatePricedVariantAsync(owner, "TSHIRT-MANUAL-DENIED", allowBelowMinimum: false);
+
+        var response = await PostCashAsync(
+            owner, setup.Product.Id, setup.Variant.Id, setup.Level.Id, 1, 80m);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        await AssertStockAsync(factory, setup.Product.Id, setup.Variant.Id, 10, 10);
+    }
+
+    [Fact]
     public async Task CashCheckout_RejectsSpoofedPrice()
     {
         await using var factory = new AdvancedRetailFactory();
@@ -272,7 +287,7 @@ public sealed partial class AdvancedRetailApiTests
     };
 
     private static async Task<(ProductDto Product, ProductVariantDto Variant, PriceLevelDto Level)>
-        CreatePricedVariantAsync(HttpClient client, string code)
+        CreatePricedVariantAsync(HttpClient client, string code, bool allowBelowMinimum = true)
     {
         var product = await CreateProductAsync(client, code);
         var variantResponse = await client.PostAsJsonAsync(
@@ -288,11 +303,13 @@ public sealed partial class AdvancedRetailApiTests
             {
                 Code = $"grosir-{code.ToLowerInvariant()}",
                 Name = "Grosir",
-                SortOrder = 10
+                SortOrder = 10,
+                AllowBelowMinimum = allowBelowMinimum
             });
         Assert.Equal(HttpStatusCode.OK, levelResponse.StatusCode);
         var level = (await levelResponse.Content
             .ReadFromJsonAsync<PriceLevelDto>())!;
+        Assert.Equal(allowBelowMinimum, level.AllowBelowMinimum);
 
         var priceResponse = await client.PostAsJsonAsync(
             "/api/retail/prices",

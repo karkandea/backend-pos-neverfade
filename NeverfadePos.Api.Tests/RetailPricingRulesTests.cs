@@ -62,11 +62,28 @@ public sealed class RetailPricingRulesTests
             100_000m,
             null,
             Wholesale,
-            [new(Wholesale, "Grosir", 10, null, 6m, 85_000m)],
+            2m,
+            [new(Wholesale, "Grosir", 10, null, 6m, 85_000m, true)],
             out var result);
 
         Assert.True(ok);
         Assert.Equal(85_000m, result.UnitPrice);
         Assert.Equal(Wholesale, result.PriceLevelId);
     }
+    [Fact]
+    public void ManualConfiguredLevel_IsRejectedBelowMinimumWhenNotAllowed()
+    {
+        var ok = RetailPricingRules.TryResolveManual(
+            100_000m,
+            null,
+            Wholesale,
+            2m,
+            [new(Wholesale, "Grosir", 10, null, 6m, 85_000m)],
+            out var result);
+
+        Assert.False(ok);
+        Assert.Equal(100_000m, result.UnitPrice);
+        Assert.Null(result.PriceLevelId);
+    }
+
 }
