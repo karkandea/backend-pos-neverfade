@@ -31,4 +31,7 @@ public sealed class CreateTransactionItemDto
 
     // Internal metadata set only by the server's immutable quote snapshot.
     internal string? LineKey { get; set; }
+    internal decimal? ReferenceUnitPrice { get; set; }
+    internal string? PriceSource { get; set; }
+    internal Guid? PriceAdjustmentId { get; set; }
 }

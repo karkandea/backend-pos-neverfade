@@ -28,6 +28,8 @@ public class TransactionItem : BaseEntity
     public string PriceLevelName { get; set; } = string.Empty;
 
     public string LineKey { get; set; } = string.Empty;
+    public decimal ReferenceUnitPrice { get; set; }
+    public string PriceSource { get; set; } = "legacy";
 
     public int Qty { get; set; }
 

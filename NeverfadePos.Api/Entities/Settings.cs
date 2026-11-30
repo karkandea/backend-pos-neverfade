@@ -28,5 +28,8 @@ public class Settings : BaseEntity
 
     public int PoinRate { get; set; }
 
+    public bool RetailPriceOverrideEnabled { get; set; } = true;
+    public string RetailPriceOverrideAllowedRolesJson { get; set; } = "[\"owner\"]";
+
     public Tenant? Tenant { get; set; }
 }

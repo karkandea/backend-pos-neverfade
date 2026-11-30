@@ -657,8 +657,8 @@ namespace NeverfadePos.Api.Migrations
                         .HasColumnType("character varying(512)");
 
                     b.Property<string>("RecoveryCodeHashesJson")
-                        .IsRequired()
                         .IsConcurrencyToken()
+                        .IsRequired()
                         .HasColumnType("text");
 
                     b.Property<Guid>("TenantId")
@@ -1130,6 +1130,80 @@ namespace NeverfadePos.Api.Migrations
                         {
                             t.HasCheckConstraint("CK_platform_users_Role", "\"Role\" = 'superadmin'");
                         });
+                });
+
+            modelBuilder.Entity("NeverfadePos.Api.Entities.PriceAdjustment", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ActorUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("AdjustedUnitPrice")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("InternalNote")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasDefaultValue("");
+
+                    b.Property<string>("LineKey")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<decimal>("PreviousUnitPrice")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<Guid>("QuoteId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("QuoteVersion")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<decimal>("ReferenceUnitPrice")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("TransactionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("TransactionItemId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ActorUserId");
+
+                    b.HasIndex("QuoteId");
+
+                    b.HasIndex("TransactionId");
+
+                    b.HasIndex("TransactionItemId")
+                        .IsUnique()
+                        .HasFilter("\"TransactionItemId\" IS NOT NULL");
+
+                    b.HasIndex("TenantId", "QuoteId", "LineKey")
+                        .IsUnique();
+
+                    b.ToTable("price_adjustments", (string)null);
                 });
 
             modelBuilder.Entity("NeverfadePos.Api.Entities.PriceLevel", b =>
@@ -1895,6 +1969,18 @@ namespace NeverfadePos.Api.Migrations
                     b.Property<int>("PoinRate")
                         .HasColumnType("integer");
 
+                    b.Property<string>("RetailPriceOverrideAllowedRolesJson")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasDefaultValue("[\"owner\"]");
+
+                    b.Property<bool>("RetailPriceOverrideEnabled")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true);
+
                     b.Property<bool>("ShowPoint")
                         .HasColumnType("boolean");
 
@@ -2405,6 +2491,13 @@ namespace NeverfadePos.Api.Migrations
                         .HasPrecision(18, 2)
                         .HasColumnType("numeric(18,2)");
 
+                    b.Property<string>("LineKey")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasDefaultValue("");
+
                     b.Property<string>("Nama")
                         .IsRequired()
                         .HasMaxLength(200)
@@ -2423,11 +2516,12 @@ namespace NeverfadePos.Api.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
-                    b.Property<string>("LineKey")
+                    b.Property<string>("PriceSource")
                         .IsRequired()
-                        .HasMaxLength(64)
-                        .HasColumnType("character varying(64)")
-                        .HasDefaultValue("");
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(24)
+                        .HasColumnType("character varying(24)")
+                        .HasDefaultValue("legacy");
 
                     b.Property<Guid>("ProductId")
                         .HasColumnType("uuid");
@@ -2449,6 +2543,10 @@ namespace NeverfadePos.Api.Migrations
 
                     b.Property<int>("QuantityPrecision")
                         .HasColumnType("integer");
+
+                    b.Property<decimal>("ReferenceUnitPrice")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
 
                     b.Property<decimal>("Subtotal")
                         .HasPrecision(18, 2)
@@ -2483,8 +2581,6 @@ namespace NeverfadePos.Api.Migrations
                     b.HasIndex("ProductId");
 
                     b.HasIndex("TenantId");
-
-                    b.HasIndex("TransactionId");
 
                     b.HasIndex("TransactionId", "LineKey")
                         .IsUnique()
@@ -3236,6 +3332,47 @@ namespace NeverfadePos.Api.Migrations
                         .HasForeignKey("TenantId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("NeverfadePos.Api.Entities.PriceAdjustment", b =>
+                {
+                    b.HasOne("NeverfadePos.Api.Entities.User", "ActorUser")
+                        .WithMany()
+                        .HasForeignKey("ActorUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("NeverfadePos.Api.Entities.SaleQuote", "Quote")
+                        .WithMany()
+                        .HasForeignKey("QuoteId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("NeverfadePos.Api.Entities.Tenant", "Tenant")
+                        .WithMany()
+                        .HasForeignKey("TenantId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("NeverfadePos.Api.Entities.Transaction", "Transaction")
+                        .WithMany()
+                        .HasForeignKey("TransactionId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("NeverfadePos.Api.Entities.TransactionItem", "TransactionItem")
+                        .WithOne()
+                        .HasForeignKey("NeverfadePos.Api.Entities.PriceAdjustment", "TransactionItemId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("ActorUser");
+
+                    b.Navigation("Quote");
+
+                    b.Navigation("Tenant");
+
+                    b.Navigation("Transaction");
+
+                    b.Navigation("TransactionItem");
                 });
 
             modelBuilder.Entity("NeverfadePos.Api.Entities.PriceLevel", b =>

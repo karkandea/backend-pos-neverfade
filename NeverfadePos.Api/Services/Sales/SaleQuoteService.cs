@@ -23,7 +23,8 @@ public interface ISaleQuoteService
 /// payment finality are intentionally separate, pending idempotent S2 integration.
 /// </summary>
 public sealed class SaleQuoteService(
-    AppDbContext db, CurrentUser currentUser, IRetailSaleResolver pricing)
+    AppDbContext db, CurrentUser currentUser, IRetailSaleResolver pricing,
+    IRetailPriceOverridePolicyService overridePolicy)
     : ISaleQuoteService
 {
     private static readonly JsonSerializerOptions SnapshotOptions =
@@ -52,6 +53,7 @@ public sealed class SaleQuoteService(
         var lineKeys = new HashSet<string>(StringComparer.Ordinal);
         var stockChecks = new List<(ProductEntity Product, ProductVariant? Variant,
             decimal Quantity, int AvailableStock, int? VariantAvailableStock)>();
+        var adjustments = new List<PriceAdjustment>();
         foreach (var line in request.Lines)
         {
             var lineKey = string.IsNullOrWhiteSpace(line.LineKey)
@@ -67,6 +69,31 @@ public sealed class SaleQuoteService(
                 enforceStock: true, cancellationToken: cancellationToken);
             stockChecks.Add((resolved.Product, resolved.Variant, resolved.Quantity,
                 resolved.AvailableStock, resolved.VariantAvailableStock));
+            var referencePrice = Money(resolved.UnitPrice);
+            var adjustedPrice = referencePrice;
+            Guid? adjustmentId = null;
+            if (line.PriceAdjustment is { } adjustment)
+            {
+                await overridePolicy.ValidateAdjustmentAsync(referencePrice, adjustment.UnitPrice,
+                    adjustment.Reason, adjustment.InternalNote, cancellationToken);
+                adjustedPrice = Money(adjustment.UnitPrice);
+                adjustmentId = Guid.NewGuid();
+                adjustments.Add(new PriceAdjustment
+                {
+                    Id = adjustmentId.Value,
+                    TenantId = currentUser.TenantId.Value,
+                    QuoteId = Guid.Empty,
+                    LineKey = lineKey,
+                    QuoteVersion = Guid.Empty,
+                    ActorUserId = currentUser.UserId.Value,
+                    ReferenceUnitPrice = referencePrice,
+                    PreviousUnitPrice = referencePrice,
+                    AdjustedUnitPrice = adjustedPrice,
+                    Reason = adjustment.Reason.Trim(),
+                    InternalNote = adjustment.InternalNote?.Trim() ?? string.Empty
+                });
+            }
+            var lineSubtotal = Money(adjustedPrice * resolved.Quantity);
             lines.Add(new SaleQuoteLineDto
             {
                 LineKey = lineKey,
@@ -78,8 +105,14 @@ public sealed class SaleQuoteService(
                 Unit = resolved.Product.Satuan,
                 PriceLevelName = resolved.PriceLevelName,
                 Quantity = resolved.Quantity,
-                UnitPrice = Money(resolved.UnitPrice),
-                Subtotal = Money(resolved.Subtotal),
+                BaseUnitPrice = Money(resolved.BasePrice),
+                ReferenceUnitPrice = referencePrice,
+                UnitPrice = adjustedPrice,
+                PriceSource = adjustmentId.HasValue ? "override" : resolved.PriceLevelId.HasValue ? "tier" : "base",
+                PriceAdjustmentId = adjustmentId,
+                PriceAdjustmentReason = line.PriceAdjustment?.Reason.Trim(),
+                PriceAdjustmentInternalNote = line.PriceAdjustment?.InternalNote?.Trim(),
+                Subtotal = lineSubtotal,
                 Note = line.Note?.Trim() ?? string.Empty
             });
         }
@@ -121,6 +154,11 @@ public sealed class SaleQuoteService(
             ExpiresAt = DateTime.UtcNow.AddMinutes(QuoteLifetimeMinutes),
             Total = total
         };
+        foreach (var adjustment in adjustments)
+        {
+            adjustment.QuoteId = quote.Id;
+            adjustment.QuoteVersion = quote.QuoteVersion;
+        }
         var dto = new SaleQuoteDto
         {
             QuoteId = quote.Id, QuoteVersion = quote.QuoteVersion,
@@ -133,6 +171,7 @@ public sealed class SaleQuoteService(
         };
         quote.SnapshotJson = JsonSerializer.Serialize(dto, SnapshotOptions);
         db.SaleQuotes.Add(quote);
+        db.PriceAdjustments.AddRange(adjustments);
         await db.SaveChangesAsync(cancellationToken);
         return dto;
     }

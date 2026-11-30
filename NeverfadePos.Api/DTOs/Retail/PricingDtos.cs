@@ -49,3 +49,16 @@ public class CreateProductPriceDto
 }
 
 public sealed class UpdateProductPriceDto : CreateProductPriceDto;
+
+public sealed class RetailPriceOverridePolicyDto
+{
+    public bool Enabled { get; set; }
+    public List<string> AllowedRoles { get; set; } = [];
+    public bool CanOverride { get; set; }
+}
+
+public sealed class UpdateRetailPriceOverridePolicyDto
+{
+    public bool Enabled { get; set; } = true;
+    public List<string> AllowedRoles { get; set; } = ["owner"];
+}

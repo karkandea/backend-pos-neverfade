@@ -37,4 +37,7 @@ public sealed class CreateTransactionDto
     public decimal Dibayar { get; set; }
 
     public decimal Kembalian { get; set; }
+
+    internal Guid? SourceQuoteId { get; set; }
+    internal Guid? SourceQuoteVersion { get; set; }
 }

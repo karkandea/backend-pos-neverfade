@@ -51,6 +51,7 @@ public class AppDbContext : DbContext
     public DbSet<StockHistory> StockHistories => Set<StockHistory>();
     public DbSet<StockBalance> StockBalances => Set<StockBalance>();
     public DbSet<SaleQuote> SaleQuotes => Set<SaleQuote>();
+    public DbSet<PriceAdjustment> PriceAdjustments => Set<PriceAdjustment>();
     public DbSet<Job> Jobs => Set<Job>();
     public DbSet<UserSessionRevocation> UserSessionRevocations => Set<UserSessionRevocation>();
     public DbSet<OpsAlert> OpsAlerts => Set<OpsAlert>();
@@ -78,11 +79,36 @@ public class AppDbContext : DbContext
         modelBuilder.Entity<PriceLevel>()
             .Property(x => x.AllowBelowMinimum)
             .HasDefaultValue(false);
+        modelBuilder.Entity<Settings>(entity =>
+        {
+            entity.Property(x => x.RetailPriceOverrideEnabled).HasDefaultValue(true);
+            entity.Property(x => x.RetailPriceOverrideAllowedRolesJson).HasMaxLength(64).HasDefaultValue("[\"owner\"]");
+        });
         modelBuilder.Entity<TransactionItem>(entity =>
         {
             entity.Property(x => x.LineKey).HasMaxLength(64).HasDefaultValue("");
+            entity.Property(x => x.ReferenceUnitPrice).HasPrecision(18, 2);
+            entity.Property(x => x.PriceSource).HasMaxLength(24).HasDefaultValue("legacy");
             entity.HasIndex(x => new { x.TransactionId, x.LineKey })
                 .IsUnique().HasFilter("\"LineKey\" <> ''");
+        });
+        modelBuilder.Entity<PriceAdjustment>(entity =>
+        {
+            entity.ToTable("price_adjustments");
+            entity.Property(x => x.LineKey).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.ReferenceUnitPrice).HasPrecision(18, 2);
+            entity.Property(x => x.PreviousUnitPrice).HasPrecision(18, 2);
+            entity.Property(x => x.AdjustedUnitPrice).HasPrecision(18, 2);
+            entity.Property(x => x.Reason).HasMaxLength(200).IsRequired();
+            entity.Property(x => x.InternalNote).HasMaxLength(500).HasDefaultValue("");
+            entity.HasIndex(x => new { x.TenantId, x.QuoteId, x.LineKey }).IsUnique();
+            entity.HasIndex(x => x.TransactionItemId).IsUnique().HasFilter("\"TransactionItemId\" IS NOT NULL");
+            entity.HasIndex(x => x.TransactionId);
+            entity.HasOne(x => x.Tenant).WithMany().HasForeignKey(x => x.TenantId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(x => x.Quote).WithMany().HasForeignKey(x => x.QuoteId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(x => x.ActorUser).WithMany().HasForeignKey(x => x.ActorUserId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(x => x.Transaction).WithMany().HasForeignKey(x => x.TransactionId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(x => x.TransactionItem).WithOne().HasForeignKey<PriceAdjustment>(x => x.TransactionItemId).OnDelete(DeleteBehavior.Restrict);
         });
 
         ApplyTenantFilters(modelBuilder);
@@ -115,6 +141,7 @@ public class AppDbContext : DbContext
     public override int SaveChanges()
     {
         ApplyOutletSnapshots();
+        ValidatePriceAdjustmentWrites();
         ValidateTenantWrites();
 
         return base.SaveChanges();
@@ -124,6 +151,7 @@ public class AppDbContext : DbContext
         bool acceptAllChangesOnSuccess)
     {
         ApplyOutletSnapshots();
+        ValidatePriceAdjustmentWrites();
         ValidateTenantWrites();
 
         return base.SaveChanges(
@@ -134,6 +162,7 @@ public class AppDbContext : DbContext
         CancellationToken cancellationToken = default)
     {
         ApplyOutletSnapshots();
+        ValidatePriceAdjustmentWrites();
         ValidateTenantWrites();
 
         return base.SaveChangesAsync(
@@ -145,6 +174,7 @@ public class AppDbContext : DbContext
         CancellationToken cancellationToken = default)
     {
         ApplyOutletSnapshots();
+        ValidatePriceAdjustmentWrites();
         ValidateTenantWrites();
 
         return base.SaveChangesAsync(
@@ -183,6 +213,26 @@ public class AppDbContext : DbContext
                 !x.Entity.OutletId.HasValue))
         {
             entry.Entity.OutletId = outletId.Value;
+        }
+    }
+
+    private void ValidatePriceAdjustmentWrites()
+    {
+        var linkFields = new HashSet<string>(StringComparer.Ordinal)
+        {
+            nameof(PriceAdjustment.TransactionId),
+            nameof(PriceAdjustment.TransactionItemId)
+        };
+        foreach (var entry in ChangeTracker.Entries<PriceAdjustment>())
+        {
+            if (entry.State == EntityState.Deleted)
+                throw new InvalidOperationException("Price adjustment audit entries are append-only.");
+            if (entry.State != EntityState.Modified) continue;
+            foreach (var property in entry.Properties.Where(x => x.IsModified))
+            {
+                if (!linkFields.Contains(property.Metadata.Name) || property.OriginalValue is not null)
+                    throw new InvalidOperationException("Price adjustment audit data is immutable.");
+            }
         }
     }
 

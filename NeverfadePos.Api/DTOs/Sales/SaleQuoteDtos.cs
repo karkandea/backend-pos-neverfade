@@ -20,9 +20,17 @@ public sealed class SaleQuoteLineRequestDto
     public Guid? VariantId { get; set; }
     public Guid? PriceLevelId { get; set; }
     [MaxLength(64)] public string? LineKey { get; set; }
+    public PriceAdjustmentRequestDto? PriceAdjustment { get; set; }
     public decimal Quantity { get; set; }
     [StringLength(500)]
     public string? Note { get; set; }
+}
+
+public sealed class PriceAdjustmentRequestDto
+{
+    [Range(0.01, double.MaxValue)] public decimal UnitPrice { get; set; }
+    [Required, MaxLength(200)] public string Reason { get; set; } = string.Empty;
+    [MaxLength(500)] public string? InternalNote { get; set; }
 }
 
 public sealed class SaleQuoteLineDto
@@ -36,7 +44,13 @@ public sealed class SaleQuoteLineDto
     public string Unit { get; set; } = string.Empty;
     public string PriceLevelName { get; set; } = string.Empty;
     public decimal Quantity { get; set; }
+    public decimal BaseUnitPrice { get; set; }
+    public decimal ReferenceUnitPrice { get; set; }
     public decimal UnitPrice { get; set; }
+    public string PriceSource { get; set; } = "base";
+    public Guid? PriceAdjustmentId { get; set; }
+    public string? PriceAdjustmentReason { get; set; }
+    public string? PriceAdjustmentInternalNote { get; set; }
     public decimal Subtotal { get; set; }
     public string Note { get; set; } = string.Empty;
 }

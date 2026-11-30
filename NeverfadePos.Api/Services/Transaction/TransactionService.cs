@@ -188,29 +188,41 @@ public sealed class TransactionService(
                 enforceStock: true,
                 cancellationToken);
 
-            ValidateMoney(
-                "harga jual produk",
-                item.HargaJual,
-                resolved.UnitPrice);
+            var referencePrice = item.ReferenceUnitPrice ?? resolved.UnitPrice;
+            if (Money(referencePrice) != Money(resolved.UnitPrice))
+                throw new InvalidOperationException("Harga acuan quote tidak sesuai harga server.");
+            var effectivePrice = resolved.UnitPrice;
+            var priceSource = resolved.PriceLevelId.HasValue ? "tier" : "base";
+            if (item.PriceAdjustmentId is { } adjustmentId)
+            {
+                if (request.SourceQuoteId is null || request.SourceQuoteVersion is null ||
+                    !string.Equals(item.PriceSource, "override", StringComparison.Ordinal))
+                    throw new InvalidOperationException("Price override hanya boleh berasal dari quote server.");
+                var audit = await db.PriceAdjustments.SingleOrDefaultAsync(x =>
+                    x.Id == adjustmentId && x.QuoteId == request.SourceQuoteId.Value &&
+                    x.QuoteVersion == request.SourceQuoteVersion.Value && x.LineKey == lineKey &&
+                    x.ActorUserId == currentUser.UserId.Value && x.TenantId == currentUser.TenantId.Value &&
+                    x.ReferenceUnitPrice == referencePrice && x.AdjustedUnitPrice == item.HargaJual &&
+                    x.TransactionId == null && x.TransactionItemId == null, cancellationToken);
+                if (audit is null)
+                    throw new InvalidOperationException("Audit perubahan harga tidak valid atau sudah digunakan.");
+                effectivePrice = audit.AdjustedUnitPrice;
+                priceSource = "override";
+            }
+            else
+            {
+                if (item.PriceSource == "override")
+                    throw new InvalidOperationException("Price override tidak memiliki audit yang valid.");
+                ValidateMoney("harga jual produk", item.HargaJual, resolved.UnitPrice);
+            }
+            var effectiveSubtotal = Money(effectivePrice * resolved.Quantity);
+            ValidateMoney("subtotal item", item.Subtotal, effectiveSubtotal);
 
-            ValidateMoney(
-                "subtotal item",
-                item.Subtotal,
-                resolved.Subtotal);
-
-            resolvedItems.Add(
-                new ResolvedTransactionItem(
-                    resolved.Product,
-                    resolved.Variant,
-                    resolved.LegacyQty,
-                    resolved.Quantity,
-                    resolved.BasePrice,
-                    resolved.UnitPrice,
-                    resolved.PriceLevelId,
-                    resolved.PriceLevelName,
-                    resolved.Subtotal,
-                    item.Note?.Trim() ?? string.Empty,
-                    lineKey));
+            resolvedItems.Add(new ResolvedTransactionItem(
+                resolved.Product, resolved.Variant, resolved.LegacyQty, resolved.Quantity,
+                resolved.BasePrice, effectivePrice, resolved.PriceLevelId, resolved.PriceLevelName,
+                effectiveSubtotal, item.Note?.Trim() ?? string.Empty, lineKey,
+                referencePrice, priceSource, item.PriceAdjustmentId));
         }
 
         var subtotal =
@@ -388,6 +400,8 @@ public sealed class TransactionService(
                         item.PriceLevelName,
 
                     LineKey = item.LineKey,
+                    ReferenceUnitPrice = item.ReferenceUnitPrice,
+                    PriceSource = item.PriceSource,
 
                     Qty =
                         item.Qty,
@@ -494,7 +508,10 @@ public sealed class TransactionService(
             string PriceLevelName,
             decimal Subtotal,
             string Note,
-            string LineKey);
+            string LineKey,
+            decimal ReferenceUnitPrice,
+            string PriceSource,
+            Guid? PriceAdjustmentId);
 
     private static System.Linq.Expressions.Expression<
         Func<
@@ -526,6 +543,8 @@ public sealed class TransactionService(
                         PriceLevelId = i.PriceLevelId,
                         PriceLevelName = i.PriceLevelName,
                         LineKey = i.LineKey,
+                        ReferenceUnitPrice = i.ReferenceUnitPrice > 0m ? i.ReferenceUnitPrice : i.HargaJual,
+                        PriceSource = i.PriceSource,
                         Qty = i.Qty,
                         Quantity = i.Quantity > 0m ? i.Quantity : i.Qty,
                         ProductType = i.ProductType,
@@ -582,6 +601,8 @@ public sealed class TransactionService(
                         PriceLevelId = i.PriceLevelId,
                         PriceLevelName = i.PriceLevelName,
                         LineKey = i.LineKey,
+                        ReferenceUnitPrice = i.ReferenceUnitPrice > 0m ? i.ReferenceUnitPrice : i.HargaJual,
+                        PriceSource = i.PriceSource,
                         Qty = i.Qty,
                         Quantity = i.Quantity > 0m ? i.Quantity : i.Qty,
                         ProductType = i.ProductType,

@@ -11,8 +11,18 @@ namespace NeverfadePos.Api.Controllers;
 [Authorize]
 [RequireCapability(TenantCapabilities.MultiPricing)]
 [Route("api/retail")]
-public sealed class RetailPricingController(IRetailCatalogService retailService) : ControllerBase
+public sealed class RetailPricingController(IRetailCatalogService retailService, IRetailPriceOverridePolicyService overridePolicy) : ControllerBase
 {
+    [HttpGet("price-override-policy")]
+    public async Task<ActionResult<RetailPriceOverridePolicyDto>> GetOverridePolicy(CancellationToken cancellationToken) =>
+        Ok(await overridePolicy.GetAsync(cancellationToken));
+
+    [Authorize(Roles = "owner")]
+    [HttpPut("price-override-policy")]
+    public async Task<ActionResult<RetailPriceOverridePolicyDto>> UpdateOverridePolicy(
+        UpdateRetailPriceOverridePolicyDto request, CancellationToken cancellationToken) =>
+        Ok(await overridePolicy.UpdateAsync(request, cancellationToken));
+
     [HttpGet("price-levels")]
     public async Task<ActionResult<List<PriceLevelDto>>> GetLevels(CancellationToken cancellationToken) =>
         Ok(await retailService.GetPriceLevelsAsync(cancellationToken));

@@ -40,6 +40,7 @@ public sealed class QuoteCashSaleService(
     AppDbContext db,
     CurrentUser currentUser,
     IRetailSaleResolver resolver,
+    IRetailPriceOverridePolicyService overridePolicy,
     ITransactionService transactions) : IQuoteCashSaleService
 {
     private static readonly JsonSerializerOptions SnapshotOptions =
@@ -132,14 +133,26 @@ public sealed class QuoteCashSaleService(
             var current = await resolver.ResolveAsync(line.ProductId, 1,
                 line.Quantity, line.VariantId, line.RequestedPriceLevelId,
                 enforceStock: true, cancellationToken);
-            if (current.Product.Id != line.ProductId ||
-                current.Variant?.Id != line.VariantId ||
-                current.PriceLevelId != line.PriceLevelId ||
-                current.Quantity != line.Quantity ||
-                Money(current.UnitPrice) != line.UnitPrice ||
-                Money(current.Subtotal) != line.Subtotal)
-                throw Invalid(409, "QUOTE_STALE",
-                    "Harga atau pilihan item berubah. Buat quote baru.");
+            var referencePrice = line.ReferenceUnitPrice > 0m ? line.ReferenceUnitPrice : line.UnitPrice;
+            if (current.Product.Id != line.ProductId || current.Variant?.Id != line.VariantId ||
+                current.PriceLevelId != line.PriceLevelId || current.Quantity != line.Quantity ||
+                Money(current.UnitPrice) != referencePrice)
+                throw Invalid(409, "QUOTE_STALE", "Harga acuan atau pilihan item berubah. Buat quote baru.");
+            if (line.PriceAdjustmentId is { } adjustmentId)
+            {
+                await overridePolicy.ValidateAdjustmentAsync(referencePrice, line.UnitPrice,
+                    line.PriceAdjustmentReason ?? string.Empty, line.PriceAdjustmentInternalNote, cancellationToken);
+                var audit = await db.PriceAdjustments.AsNoTracking().SingleOrDefaultAsync(x =>
+                    x.Id == adjustmentId && x.QuoteId == quote.Id && x.QuoteVersion == quote.QuoteVersion &&
+                    x.LineKey == line.LineKey && x.ActorUserId == currentUser.UserId.Value &&
+                    x.ReferenceUnitPrice == referencePrice && x.AdjustedUnitPrice == line.UnitPrice &&
+                    x.Reason == line.PriceAdjustmentReason, cancellationToken);
+                if (audit is null) throw Invalid(409, "PRICE_ADJUSTMENT_AUDIT_MISMATCH", "Audit perubahan harga tidak cocok dengan quote.");
+            }
+            else if (line.UnitPrice != referencePrice || line.PriceSource == "override")
+                throw Invalid(409, "PRICE_ADJUSTMENT_AUDIT_MISSING", "Perubahan harga tidak memiliki audit yang valid.");
+            if (Money(line.UnitPrice * line.Quantity) != line.Subtotal)
+                throw Invalid(409, "QUOTE_STALE", "Subtotal item quote tidak valid. Buat quote baru.");
             priced.Add(current);
         }
         foreach (var byProduct in priced.Where(x => x.Product.TracksStock)
@@ -161,7 +174,7 @@ public sealed class QuoteCashSaleService(
             .FirstOrDefaultAsync(cancellationToken);
         if (currentTaxRate != snapshot.TaxRatePercent)
             throw Invalid(409, "QUOTE_STALE_TAX", "Konfigurasi pajak berubah. Buat quote baru.");
-        var subtotal = Money(priced.Sum(x => x.Subtotal));
+        var subtotal = Money(snapshot.Lines.Sum(x => x.Subtotal));
         var discount = Money(subtotal * snapshot.DiscountPercent / 100m);
         var tax = Money(Money(subtotal - discount) * snapshot.TaxRatePercent / 100m);
         if (subtotal != snapshot.Subtotal || discount != snapshot.Discount ||
@@ -172,6 +185,8 @@ public sealed class QuoteCashSaleService(
         {
             OutletId = outletId,
             CustomerId = snapshot.CustomerId,
+            SourceQuoteId = quote.Id,
+            SourceQuoteVersion = quote.QuoteVersion,
             Items = snapshot.Lines.Select(line => new CreateTransactionItemDto
             {
                 Id = line.ProductId,
@@ -179,6 +194,9 @@ public sealed class QuoteCashSaleService(
                 PriceLevelId = line.RequestedPriceLevelId,
                 LineKey = string.IsNullOrWhiteSpace(line.LineKey)
                     ? Guid.NewGuid().ToString("N") : line.LineKey,
+                ReferenceUnitPrice = line.ReferenceUnitPrice > 0m ? line.ReferenceUnitPrice : line.UnitPrice,
+                PriceSource = line.PriceSource,
+                PriceAdjustmentId = line.PriceAdjustmentId,
                 Nama = line.ProductName,
                 HargaJual = line.UnitPrice,
                 Qty = 1,
@@ -197,6 +215,15 @@ public sealed class QuoteCashSaleService(
             Kembalian = Money(request.AmountReceived - snapshot.Total)
         };
         var result = await transactions.CreateAsync(cash, cancellationToken);
+        foreach (var line in snapshot.Lines.Where(x => x.PriceAdjustmentId.HasValue))
+        {
+            var soldItem = result.Items.Single(x => x.LineKey == line.LineKey);
+            var audit = await db.PriceAdjustments.SingleAsync(x =>
+                x.Id == line.PriceAdjustmentId!.Value && x.QuoteId == quote.Id &&
+                x.QuoteVersion == quote.QuoteVersion && x.LineKey == line.LineKey, cancellationToken);
+            audit.TransactionId = result.Id;
+            audit.TransactionItemId = soldItem.TransactionItemId;
+        }
         quote.Status = "consumed";
         quote.IdempotencyKey = key;
         quote.IdempotencyRequestHash = hash;
