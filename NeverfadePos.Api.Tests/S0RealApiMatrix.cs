@@ -47,6 +47,7 @@ public sealed class S0RealApiMatrix(ITestOutputHelper output)
                 ["Jwt:Issuer"] = "S0.Test", ["Jwt:Audience"] = "S0.Test.Client",
                 ["PlatformJwt:Key"] = "s0-isolated-platform-test-key-never-for-live-12345",
                 ["PlatformJwt:Issuer"] = "S0.Platform", ["PlatformJwt:Audience"] = "S0.Platform.Client",
+                ["Cors:AllowedOrigins"] = "https://localhost",
                 ["Mfa:EncryptionKey"] = Convert.ToBase64String(new byte[32]),
                 ["Payments:Mode"] = "Disabled", ["Bootstrap:Enabled"] = "false",
                 ["PlatformBootstrap:Enabled"] = "false"
