@@ -40,6 +40,13 @@ using NeverfadePos.Api.Services.WhatsApp;
 
 var builder = WebApplication.CreateBuilder(args);
 
+// Credentials are mounted read-only by the VPS deployment from a root-only host file.
+// Keep Midtrans secrets out of source control, image layers, and container environment metadata.
+builder.Configuration.AddJsonFile(
+    "/run/secrets/neverfade-midtrans-sandbox.json",
+    optional: true,
+    reloadOnChange: false);
+
 var connectionString = builder.Configuration.GetConnectionString("DefaultConnection");
 if (string.IsNullOrWhiteSpace(connectionString))
     throw new InvalidOperationException("ConnectionStrings:DefaultConnection missing.");
