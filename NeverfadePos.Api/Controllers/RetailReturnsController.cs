@@ -4,6 +4,7 @@ using NeverfadePos.Api.Auth;
 using NeverfadePos.Api.BusinessModes;
 using NeverfadePos.Api.DTOs.Retail;
 using NeverfadePos.Api.Services.Retail;
+using NeverfadePos.Api.Services.Outlet;
 
 namespace NeverfadePos.Api.Controllers;
 
@@ -11,30 +12,39 @@ namespace NeverfadePos.Api.Controllers;
 [Authorize(Roles = "owner,admin")]
 [RequireCapability(TenantCapabilities.ReturnsExchanges)]
 [Route("api/retail/returns")]
-public sealed class RetailReturnsController(IRetailReturnService service) : ControllerBase
+public sealed class RetailReturnsController(IRetailReturnService service, IOutletService outletService, IOutletExecutionScope outletScope) : ControllerBase
 {
     [HttpGet]
     public async Task<ActionResult<List<RetailReturnDto>>> GetByTransaction(
         [FromQuery] Guid transactionId,
+        [FromHeader(Name = "X-Outlet-Id")] Guid? selectedOutletId,
         CancellationToken cancellationToken)
     {
         if (transactionId == Guid.Empty)
             return BadRequest(new { message = "transactionId wajib diisi." });
 
-        return Ok(await service.GetByTransactionAsync(transactionId, cancellationToken));
+        var outlet = await outletService.ResolveAsync(selectedOutletId, cancellationToken);
+        return Ok(await service.GetByTransactionAsync(transactionId, outlet.Id, cancellationToken));
     }
     [HttpGet("{id:guid}")]
     public async Task<ActionResult<RetailReturnDto>> GetById(
         Guid id,
-        CancellationToken cancellationToken) =>
-        Ok(await service.GetByIdAsync(id, cancellationToken));
+        [FromHeader(Name = "X-Outlet-Id")] Guid? selectedOutletId,
+        CancellationToken cancellationToken)
+    {
+        var outlet = await outletService.ResolveAsync(selectedOutletId, cancellationToken);
+        return Ok(await service.GetByIdAsync(id, outlet.Id, cancellationToken));
+    }
 
     [HttpPost]
     public async Task<ActionResult<RetailReturnDto>> Create(
         CreateRetailReturnDto request,
+        [FromHeader(Name = "X-Outlet-Id")] Guid? selectedOutletId,
         CancellationToken cancellationToken)
     {
-        var result = await service.CreateAsync(request, cancellationToken);
+        var outlet = await outletService.ResolveAsync(selectedOutletId, cancellationToken);
+        using var scope = outletScope.Begin(outlet.Id);
+        var result = await service.CreateAsync(request, outlet.Id, cancellationToken);
         return Ok(result);
     }
 }
