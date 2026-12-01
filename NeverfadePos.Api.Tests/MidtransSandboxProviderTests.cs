@@ -105,6 +105,18 @@ public sealed class MidtransSandboxProviderTests
     }
 
     [Fact]
+    public void RejectsNotificationsWhenDedicatedSignatureSecretIsMissing()
+    {
+        var provider = Provider(_ => throw new InvalidOperationException());
+        var notification = new MidtransNotification
+        {
+            OrderId = Order, StatusCode = "200", GrossAmount = "75000.00",
+            SignatureKey = new string('0', 128)
+        };
+        Assert.False(provider.VerifyNotification(notification));
+    }
+
+    [Fact]
     public void ValidatesSignatureUsingExactAmountTextAndConfiguredSigningKey()
     {
         const string signingKey = "fixture-separate-signing-key";
