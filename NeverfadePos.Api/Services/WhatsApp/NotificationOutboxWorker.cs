@@ -27,7 +27,7 @@ public sealed class NotificationOutboxWorker(IServiceScopeFactory scopes, IConfi
         using (var scope = scopes.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            tenants = await db.Tenants.AsNoTracking().Where(x => x.Status == "active").Select(x => x.Id).ToListAsync(ct);
+            tenants = await db.Tenants.AsNoTracking().Where(x => x.Status == "active" && x.Mode == "live").Select(x => x.Id).ToListAsync(ct);
         }
         foreach (var tenantId in tenants)
         {
@@ -59,12 +59,14 @@ public sealed class NotificationOutboxWorker(IServiceScopeFactory scopes, IConfi
                 try
                 {
                     var active = await db.Outlets.AsNoTracking().AnyAsync(x => x.Id == row.OutletId && x.Active, ct);
+                    var live = await db.Tenants.AsNoTracking().AnyAsync(x =>
+                        x.Id == tenantId && x.Status == "active" && x.Mode == "live", ct);
                     var device = GowaRoute.Device(config, tenantId, row.OutletId);
                     if (row.CreatedAt < DateTime.UtcNow.AddDays(-2))
                     {
                         row.State = "failed"; row.ErrorCode = "MESSAGE_EXPIRED";
                     }
-                    else if (!active || device != row.DeviceId || !client.Configured)
+                    else if (!active || !live || device != row.DeviceId || !client.Configured)
                         BeforeSendFailure(row, "ROUTE_UNAVAILABLE");
                     else if (!await client.ConnectedAsync(device!, ct))
                         BeforeSendFailure(row, "DEVICE_OFFLINE");

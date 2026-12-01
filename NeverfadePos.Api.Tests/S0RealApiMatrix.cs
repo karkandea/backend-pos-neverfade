@@ -126,7 +126,7 @@ public sealed class S0RealApiMatrix(ITestOutputHelper output)
         bool service=mode is "laundry" or "salon_barbershop";
         var product=await Call(owner,"POST","/api/products",new {
             kode="S0-"+suffix,barcode="S0-"+suffix,nama="S0 item "+suffix,kategori="S0 fixture",
-            hargaModal=service?0:5000,hargaJual=10000,stok=service?0:10,supplier="",satuan=service?"kg":"pcs",
+            hargaModal=service?0:5000,hargaJual=10000,stok=service || mode=="fashion_retail" ? 0 : 10,supplier="",satuan=service?"kg":"pcs",
             deskripsi="synthetic",type=service?ProductTypes.Service:ProductTypes.Goods,tracksStock=!service,quantityPrecision=service?2:0
         });
         var productId=Id(product);
@@ -187,6 +187,13 @@ public sealed class S0RealApiMatrix(ITestOutputHelper output)
         Guid? variant=null;
         if(mode=="fashion_retail"){
             variant=Id(await Call(owner,"POST","/api/retail/variants",new {productId,sku="S0-NAVY-M-"+suffix,barcode="VAR-"+suffix,label="Navy / M",option1Name="Color",option1Value="Navy",option2Name="Size",option2Value="M",hargaModal=5000,hargaJual=10000,stok=10}));
+            // Variant stock writes must serialize with transfer and cash sale.
+            var adjustPath = $"/api/retail/variants/{variant}/stock";
+            var adjustments = await Task.WhenAll(
+                Call(owner, "POST", adjustPath, new { tipe = "masuk", jumlah = 2, keterangan = "Fixture adjustment A" }),
+                Call(owner, "POST", adjustPath, new { tipe = "masuk", jumlah = 3, keterangan = "Fixture adjustment B" }));
+            Assert.Equal(15, adjustments.Max(x => x.GetProperty("stok").GetInt32()));
+            Assert.Equal(15, (await Call(owner, "GET", $"/api/products/{productId}")).GetProperty("stok").GetInt32());
             await Call(owner,"GET","/api/retail/catalog");
             await Call(owner,"GET","/api/retail/returns");
         }

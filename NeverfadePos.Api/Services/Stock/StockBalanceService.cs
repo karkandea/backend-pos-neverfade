@@ -219,6 +219,13 @@ public sealed class StockBalanceService(
         CancellationToken cancellationToken)
     {
         var variantId = variant?.Id;
+        // EF queries do not return unsaved Added rows. Reuse the tracked
+        // balance when the same SKU appears more than once in a unit of work.
+        var local = db.StockBalances.Local.FirstOrDefault(x =>
+            x.TenantId == product.TenantId && x.OutletId == OutletId &&
+            x.ProductId == product.Id && x.ProductVariantId == variantId && x.LotId == null);
+        if (local is not null) return local;
+
         var balance = await db.StockBalances.FirstOrDefaultAsync(
             x => x.OutletId == OutletId &&
                  x.ProductId == product.Id &&

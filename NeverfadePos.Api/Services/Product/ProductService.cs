@@ -5,6 +5,7 @@ using NeverfadePos.Api.Data;
 using NeverfadePos.Api.DTOs.Product;
 using NeverfadePos.Api.Entities;
 using NeverfadePos.Api.Services.Stock;
+using NeverfadePos.Api.Services.Sales;
 using Npgsql;
 using ProductEntity = NeverfadePos.Api.Entities.Product;
 
@@ -62,6 +63,9 @@ public sealed class ProductService(
         CreateProductDto request,
         CancellationToken cancellationToken = default)
     {
+        await using var tx = db.Database.IsRelational() && db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        await TenantStockLock.AcquireAsync(db, currentUser.TenantId ?? throw new UnauthorizedAccessException(), cancellationToken);
         if (!currentUser.TenantId.HasValue)
             throw new UnauthorizedAccessException();
 
@@ -103,6 +107,7 @@ public sealed class ProductService(
         }
 
         await db.SaveChangesAsync(cancellationToken);
+        if (tx is not null) await tx.CommitAsync(cancellationToken);
         return await GetByIdAsync(entity.Id, cancellationToken);
     }
 
@@ -111,6 +116,9 @@ public sealed class ProductService(
         UpdateProductDto request,
         CancellationToken cancellationToken = default)
     {
+        await using var tx = db.Database.IsRelational() && db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        await TenantStockLock.AcquireAsync(db, currentUser.TenantId ?? throw new UnauthorizedAccessException(), cancellationToken);
         var entity = await db.Products.FirstOrDefaultAsync(
             x => x.Id == id, cancellationToken)
             ?? throw new KeyNotFoundException("Product tidak ditemukan.");
@@ -172,6 +180,7 @@ public sealed class ProductService(
         }
 
         await db.SaveChangesAsync(cancellationToken);
+        if (tx is not null) await tx.CommitAsync(cancellationToken);
         return await GetByIdAsync(id, cancellationToken);
     }
 
@@ -179,6 +188,9 @@ public sealed class ProductService(
         Guid id,
         CancellationToken cancellationToken = default)
     {
+        await using var tx = db.Database.IsRelational() && db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        await TenantStockLock.AcquireAsync(db, currentUser.TenantId ?? throw new UnauthorizedAccessException(), cancellationToken);
         var entity = await db.Products.FirstOrDefaultAsync(
             x => x.Id == id, cancellationToken)
             ?? throw new KeyNotFoundException("Product tidak ditemukan.");
@@ -187,6 +199,7 @@ public sealed class ProductService(
         try
         {
             await db.SaveChangesAsync(cancellationToken);
+            if (tx is not null) await tx.CommitAsync(cancellationToken);
         }
         catch (DbUpdateException ex)
             when (ex.InnerException is PostgresException pg &&

@@ -316,6 +316,9 @@ public sealed class WhatsAppReceiptService(
             return new WhatsAppReceiptResult(WhatsAppPhone.Mask(phone), prior.State, prior.Id);
         if (config is not null && GowaRoute.Selected(config, transaction.TenantId, outlet.Id))
         {
+            if (!await db.Tenants.AsNoTracking().AnyAsync(x => x.Id == transaction.TenantId &&
+                x.Status == "active" && x.Mode == "live", cancellationToken))
+                throw new TenantApiException(403, "GOWA_LIVE_TENANT_REQUIRED", "Pengiriman GOWA hanya tersedia untuk bisnis aktif non-demo.");
             if (!consent || actor?.UserId is not Guid userId)
                 throw new TenantApiException(422, "RECEIPT_CONSENT_REQUIRED", "Konfirmasi izin pelanggan sebelum mengirim struk.");
             var device = GowaRoute.Device(config, transaction.TenantId, outlet.Id);

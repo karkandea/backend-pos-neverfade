@@ -49,6 +49,8 @@ internal static class NotificationConsent
     {
         if (!customerId.HasValue || !config.GetValue<bool>("Gowa:Enabled") ||
             !GowaRoute.Selected(config, tenantId, outletId) || !ValidPurpose(purpose)) return;
+        if (!await db.Tenants.AsNoTracking().AnyAsync(x => x.Id == tenantId &&
+            x.Status == "active" && x.Mode == "live", ct)) return;
         var device = GowaRoute.Device(config, tenantId, outletId);
         if (device is null || string.IsNullOrWhiteSpace(message) || message.Length > 12000) return;
         var phone = Normalize(await db.Customers.AsNoTracking().Where(x => x.Id == customerId.Value)

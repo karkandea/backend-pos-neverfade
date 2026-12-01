@@ -5,6 +5,7 @@ using NeverfadePos.Api.Data;
 using NeverfadePos.Api.DTOs.Retail;
 using NeverfadePos.Api.Entities;
 using NeverfadePos.Api.Services.Stock;
+using NeverfadePos.Api.Services.Sales;
 using ProductEntity = NeverfadePos.Api.Entities.Product;
 
 namespace NeverfadePos.Api.Services.Retail;
@@ -89,6 +90,9 @@ public sealed class RetailCatalogService(
         CreateProductVariantDto request,
         CancellationToken cancellationToken = default)
     {
+        await using var tx = db.Database.IsRelational() && db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        await TenantStockLock.AcquireAsync(db, TenantId, cancellationToken);
         var product = await RequireProductAsync(request.ProductId, cancellationToken);
         EnsureVariantProduct(product);
 
@@ -132,6 +136,7 @@ public sealed class RetailCatalogService(
                 currentUser.Username ?? string.Empty, cancellationToken);
         }
         await db.SaveChangesAsync(cancellationToken);
+        if (tx is not null) await tx.CommitAsync(cancellationToken);
         return MapVariant(entity,
             await stockBalances.GetVariantAvailableUnitsAsync(
                 product.Id, entity.Id, cancellationToken), CanReadCost);
@@ -142,6 +147,9 @@ public sealed class RetailCatalogService(
         UpdateProductVariantDto request,
         CancellationToken cancellationToken = default)
     {
+        await using var tx = db.Database.IsRelational() && db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        await TenantStockLock.AcquireAsync(db, TenantId, cancellationToken);
         var entity = await db.ProductVariants
             .Include(x => x.Product)
             .FirstOrDefaultAsync(x => x.Id == id, cancellationToken)
@@ -182,6 +190,7 @@ public sealed class RetailCatalogService(
         entity.Active = request.Active;
 
         await db.SaveChangesAsync(cancellationToken);
+        if (tx is not null) await tx.CommitAsync(cancellationToken);
         return MapVariant(entity, outletStock, CanReadCost);
     }
 
@@ -190,6 +199,9 @@ public sealed class RetailCatalogService(
         AdjustVariantStockDto request,
         CancellationToken cancellationToken = default)
     {
+        await using var tx = db.Database.IsRelational() && db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        await TenantStockLock.AcquireAsync(db, TenantId, cancellationToken);
         var entity = await db.ProductVariants
             .Include(x => x.Product)
             .FirstOrDefaultAsync(x => x.Id == id, cancellationToken)
@@ -228,6 +240,7 @@ public sealed class RetailCatalogService(
             request.Keterangan?.Trim() ?? string.Empty,
             currentUser.Username ?? string.Empty, cancellationToken);
         await db.SaveChangesAsync(cancellationToken);
+        if (tx is not null) await tx.CommitAsync(cancellationToken);
         return MapVariant(entity, newStock, CanReadCost);
     }
 
@@ -235,6 +248,9 @@ public sealed class RetailCatalogService(
         Guid id,
         CancellationToken cancellationToken = default)
     {
+        await using var tx = db.Database.IsRelational() && db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        await TenantStockLock.AcquireAsync(db, TenantId, cancellationToken);
         var entity = await db.ProductVariants
             .Include(x => x.Product)
             .FirstOrDefaultAsync(x => x.Id == id, cancellationToken)
@@ -247,6 +263,7 @@ public sealed class RetailCatalogService(
 
         db.ProductVariants.Remove(entity);
         await db.SaveChangesAsync(cancellationToken);
+        if (tx is not null) await tx.CommitAsync(cancellationToken);
     }
 
     public async Task<List<PriceLevelDto>> GetPriceLevelsAsync(

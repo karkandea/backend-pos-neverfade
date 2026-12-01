@@ -10,6 +10,37 @@ namespace NeverfadePos.Api.Tests;
 public sealed class OutletArchitectureTests
 {
     [Fact]
+    public async Task StockBalance_ReusesAddedRowWithinSameUnitOfWork()
+    {
+        var tenantId = Guid.NewGuid();
+        var outletId = Guid.NewGuid();
+        var outletContext = new OutletExecutionContext();
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
+        await using var db = new AppDbContext(options,
+            new TestTenantExecutionContext(tenantId), outletContext);
+        using var scope = outletContext.Begin(outletId);
+        var product = new Product
+        {
+            TenantId = tenantId, Nama = "Fixture product", Kode = "FIXTURE",
+            Stok = 0, HargaModal = 1m, HargaJual = 2m
+        };
+        db.Outlets.Add(new Outlet { Id = outletId, TenantId = tenantId, Active = true, IsDefault = true });
+        db.Products.Add(product);
+        await db.SaveChangesAsync();
+        var service = new NeverfadePos.Api.Services.Stock.StockBalanceService(db, outletContext);
+        await service.AdjustAsync(product, null, 2, "masuk", "Fixture A", "fixture");
+        await service.AdjustAsync(product, null, 3, "masuk", "Fixture B", "fixture");
+        Assert.Single(db.StockBalances.Local);
+        await db.SaveChangesAsync();
+        var balance = await db.StockBalances.SingleAsync();
+        Assert.Equal(5m, balance.OnHand);
+        Assert.Equal(5m, balance.Available);
+        Assert.Equal(5, product.Stok);
+        Assert.Equal(2, await db.StockHistories.CountAsync());
+    }
+
+    [Fact]
     public async Task AddedTransaction_GetsOutletSnapshotFromExecutionScope()
     {
         var tenantId = Guid.NewGuid();
