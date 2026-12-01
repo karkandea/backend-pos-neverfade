@@ -49,6 +49,8 @@ public sealed class SaleQuoteService(
             .AnyAsync(x => x.Id == request.CustomerId.Value, cancellationToken))
             throw new TenantApiException(404, "QUOTE_CUSTOMER_NOT_FOUND", "Pelanggan tidak ditemukan.");
 
+        if (request.RequestPriceApproval && (currentUser.Role != "kasir" || !request.Lines.Any(x => x.PriceAdjustment != null) || !(await overridePolicy.GetAsync(cancellationToken)).Enabled))
+            throw new TenantApiException(403, "PRICE_APPROVAL_NOT_ALLOWED", "Pengajuan harga khusus hanya tersedia untuk kasir ketika fitur aktif.");
         var lines = new List<SaleQuoteLineDto>(request.Lines.Count);
         var lineKeys = new HashSet<Guid>();
         var stockChecks = new List<(ProductEntity Product, ProductVariant? Variant,
@@ -74,8 +76,11 @@ public sealed class SaleQuoteService(
             Guid? adjustmentId = null;
             if (line.PriceAdjustment is { } adjustment)
             {
-                await overridePolicy.ValidateAdjustmentAsync(referencePrice, adjustment.UnitPrice,
-                    adjustment.Reason, adjustment.InternalNote, cancellationToken);
+                if (request.RequestPriceApproval)
+                    RetailPriceOverridePolicyService.ValidateValues(referencePrice, adjustment.UnitPrice, adjustment.Reason, adjustment.InternalNote);
+                else
+                    await overridePolicy.ValidateAdjustmentAsync(referencePrice, adjustment.UnitPrice,
+                        adjustment.Reason, adjustment.InternalNote, cancellationToken);
                 adjustedPrice = Money(adjustment.UnitPrice);
                 adjustmentId = Guid.NewGuid();
                 adjustments.Add(new PriceAdjustment
@@ -163,7 +168,8 @@ public sealed class SaleQuoteService(
         {
             QuoteId = quote.Id, QuoteVersion = quote.QuoteVersion,
             OutletId = outletId, CustomerId = request.CustomerId,
-            ExpiresAt = quote.ExpiresAt, Status = "quoted", StockReserved = false,
+            ExpiresAt = quote.ExpiresAt, Status = request.RequestPriceApproval ? "pending_approval" : "quoted",
+            ApprovalRequired = request.RequestPriceApproval, StockReserved = false,
             Lines = lines, Subtotal = subtotal, Discount = discount,
             DiscountPercent = request.DiscountPercent, TaxRatePercent = rate,
             Tax = tax, ServiceCharge = 0m, Total = total,
@@ -187,6 +193,12 @@ public sealed class SaleQuoteService(
         dto.Status = quote.Status == "consumed" ? "consumed" :
             quote.Status == "abandoned" ? "abandoned" :
             quote.ExpiresAt <= DateTime.UtcNow ? "expired" : "quoted";
+        if (dto.ApprovalRequired)
+        {
+            if (currentUser.Role != "owner" && quote.CreatedByUserId != currentUser.UserId)
+                throw new TenantApiException(404, "QUOTE_NOT_FOUND", "Quote tidak ditemukan.");
+            await PriceApproval.ApplyStatusAsync(db, quote, dto, cancellationToken);
+        }
         dto.StockReserved = false;
         return dto;
     }
