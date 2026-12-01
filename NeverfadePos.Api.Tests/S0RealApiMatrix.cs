@@ -50,6 +50,7 @@ public sealed class S0RealApiMatrix(ITestOutputHelper output)
                 ["Cors:AllowedOrigins"] = "https://localhost",
                 ["Mfa:EncryptionKey"] = Convert.ToBase64String(new byte[32]),
                 ["Payments:Mode"] = "Disabled", ["Bootstrap:Enabled"] = "false",
+                ["Gowa:Enabled"] = "false", ["Gowa:WorkerEnabled"] = "false", ["Gowa:WebhookEnabled"] = "false",
                 ["PlatformBootstrap:Enabled"] = "false"
             };
             foreach (var p in settings) b.UseSetting(p.Key,p.Value);
@@ -86,6 +87,7 @@ public sealed class S0RealApiMatrix(ITestOutputHelper output)
         var options=new DbContextOptionsBuilder<AppDbContext>().UseNpgsql(conn).Options;
         await using(var db=new AppDbContext(options))
         {
+            Assert.False(db.Database.HasPendingModelChanges(), "EF snapshot does not match the candidate runtime model.");
             await db.Database.MigrateAsync();
             db.PlatformUsers.Add(new PlatformUser { Nama="S0 synthetic admin",Username="s0-platform-"+suffix,
                 PasswordHash=BCrypt.Net.BCrypt.HashPassword(password),Role="superadmin",Active=true});
@@ -128,10 +130,60 @@ public sealed class S0RealApiMatrix(ITestOutputHelper output)
             deskripsi="synthetic",type=service?ProductTypes.Service:ProductTypes.Goods,tracksStock=!service,quantityPrecision=service?2:0
         });
         var productId=Id(product);
-        var customer=Id(await Call(owner,"POST","/api/customers",new {nama="S0 customer",hp="",email="",alamat=""}));
+        var customer=Id(await Call(owner,"POST","/api/customers",new {nama="S0 customer",hp="08000000000",email="fixture@example.invalid",alamat=""}));
         var list=await Call(cashier,"GET","/api/products");
         Assert.Contains(productId.ToString(),list.GetRawText());
         await Call(owner,"GET","/api/payments/capabilities");
+        Guid? shiftId = null;
+        if (mode == "general_retail")
+        {
+            var config = factory.Services.GetRequiredService<IConfiguration>();
+            var tenantId = Id(tenant);
+            config["StockTransfers:EnabledTenantIds"] = tenantId.ToString();
+            config["RegisterShifts:EnabledTenantIds"] = tenantId.ToString();
+            // Only outbox persistence is enabled for the synthetic tenant; the
+            // hosted worker was disabled before startup and no provider is contacted.
+            config["Gowa:Enabled"] = "true";
+            config[$"Gowa:Outlets:{main}:TenantId"] = tenantId.ToString();
+            config[$"Gowa:Outlets:{main}:DeviceId"] = "synthetic-" + suffix;
+            var consentPath = $"/api/customers/{customer}/notification-consent";
+            var consent = await Call(owner, "GET", consentPath);
+            var version = consent.GetProperty("contactVersion").GetString();
+            Assert.False(Assert.Single(consent.GetProperty("purposes").EnumerateArray()
+                .Where(x => x.GetProperty("purpose").GetString() == "receipt_v1")).GetProperty("granted").GetBoolean());
+            await Call(owner, "POST", consentPath, new { purpose = "receipt_v1", granted = true, contactVersion = version });
+
+
+            var transferRequest = new {
+                requestId = Guid.NewGuid(), sourceOutletId = main, destinationOutletId = branch,
+                reason = "Synthetic redistribution", lines = new[] { new { productId, quantity = 3 } }
+            };
+            var sends = await Task.WhenAll(
+                Call(owner, "POST", "/api/stock-transfers", transferRequest),
+                Call(owner, "POST", "/api/stock-transfers", transferRequest));
+            Assert.Equal(Id(sends[0]), Id(sends[1]));
+            Assert.Equal(7, (await Call(owner, "GET", $"/api/products/{productId}")).GetProperty("stok").GetInt32());
+            var transferId = Id(sends[0]);
+            var lineId = Id(Assert.Single(sends[0].GetProperty("lines").EnumerateArray()));
+            owner.DefaultRequestHeaders.Remove("X-Outlet-Id");
+            owner.DefaultRequestHeaders.Add("X-Outlet-Id", branch.ToString());
+            Assert.Equal(0, (await Call(owner, "GET", $"/api/products/{productId}")).GetProperty("stok").GetInt32());
+            var receipt = new { lines = new[] { new { lineId, quantity = 2 } }, discrepancyReason = "One missing in fixture" };
+            var receipts = await Task.WhenAll(
+                Call(owner, "POST", $"/api/stock-transfers/{transferId}/receive", receipt),
+                Call(owner, "POST", $"/api/stock-transfers/{transferId}/receive", receipt));
+            Assert.All(receipts, r => Assert.Equal("received_with_discrepancy", r.GetProperty("status").GetString()));
+            Assert.Equal(2, (await Call(owner, "GET", $"/api/products/{productId}")).GetProperty("stok").GetInt32());
+            owner.DefaultRequestHeaders.Remove("X-Outlet-Id");
+            owner.DefaultRequestHeaders.Add("X-Outlet-Id", main.ToString());
+
+            var open = new { requestId = Guid.NewGuid(), outletId = main, openingCash = 100000m };
+            var shifts = await Task.WhenAll(
+                Call(cashier, "POST", "/api/register-shifts", open),
+                Call(cashier, "POST", "/api/register-shifts", open));
+            shiftId = Id(shifts[0].GetProperty("shift"));
+            Assert.Equal(shiftId.Value, Id(shifts[1].GetProperty("shift")));
+        }
         Guid? variant=null;
         if(mode=="fashion_retail"){
             variant=Id(await Call(owner,"POST","/api/retail/variants",new {productId,sku="S0-NAVY-M-"+suffix,barcode="VAR-"+suffix,label="Navy / M",option1Name="Color",option1Value="Navy",option2Name="Size",option2Value="M",hargaModal=5000,hargaJual=10000,stok=10}));
@@ -151,11 +203,11 @@ public sealed class S0RealApiMatrix(ITestOutputHelper output)
             await Call(cashier,"POST",$"/api/laundry/work-orders/{laundryOrder}/status",new {status="in_progress",reason=""});
             await Call(cashier,"POST",$"/api/laundry/work-orders/{laundryOrder}/status",new {status="ready",reason=""});
         }
-        var quote=(await Call(cashier,"POST","/api/v2/sales/quotes",new {outletId=main,lines=new[]{new{productId,variantId=variant,quantity=1m}}})).GetProperty("data");
+        var quote=(await Call(cashier,"POST","/api/v2/sales/quotes",new {outletId=main,customerId=customer,lines=new[]{new{productId,variantId=variant,quantity=1m}}})).GetProperty("data");
         var total=quote.GetProperty("total").GetDecimal();
         Assert.Equal(10000m,total);
         cashier.DefaultRequestHeaders.Add("Idempotency-Key",Guid.NewGuid().ToString("N"));
-        var cashInput=new {quoteId=quote.GetProperty("quoteId").GetGuid(),quoteVersion=quote.GetProperty("quoteVersion").GetInt32(),amountReceived=total};
+        var cashInput=new {quoteId=quote.GetProperty("quoteId").GetGuid(),quoteVersion=quote.GetProperty("quoteVersion").GetGuid(),amountReceived=total};
         var sale=(await Call(cashier,"POST","/api/v2/sales/cash",cashInput)).GetProperty("data");
         var saleId=Id(sale);
         var replay=(await Call(cashier,"POST","/api/v2/sales/cash",cashInput)).GetProperty("data");
@@ -163,6 +215,38 @@ public sealed class S0RealApiMatrix(ITestOutputHelper output)
         Assert.Equal(total,sale.GetProperty("total").GetDecimal());
         await Call(cashier,"GET",$"/api/transactions/{saleId}");
         await Call(owner,"GET","/api/laporan/summary");
+        if (shiftId is Guid activeShift)
+        {
+            var path = $"/api/register-shifts/{activeShift}";
+            var report = await Call(cashier, "GET", path);
+            Assert.Equal(10000m, report.GetProperty("cashSales").GetDecimal());
+            var outbox = await Call(owner, "GET", "/api/whatsapp/outbox");
+            var notification = Assert.Single(outbox.EnumerateArray());
+            Assert.Equal(saleId, notification.GetProperty("eventId").GetGuid());
+            Assert.Equal("queued", notification.GetProperty("state").GetString());
+            Assert.Equal("receipt_v1", notification.GetProperty("template").GetString());
+            var consentPath = $"/api/customers/{customer}/notification-consent";
+            await Call(owner, "POST", consentPath, new { purpose = "receipt_v1", granted = false });
+            var revoked = await Call(owner, "GET", consentPath);
+            Assert.False(Assert.Single(revoked.GetProperty("purposes").EnumerateArray()
+                .Where(x => x.GetProperty("purpose").GetString() == "receipt_v1")).GetProperty("granted").GetBoolean());
+            await Call(owner, "POST", $"/api/whatsapp/outbox/{Id(notification)}/cancel");
+            var cancelled = Assert.Single((await Call(owner, "GET", "/api/whatsapp/outbox")).EnumerateArray());
+            Assert.Equal("CANCELLED_BY_ADMIN", cancelled.GetProperty("errorCode").GetString());
+
+            Assert.Equal(110000m, report.GetProperty("expectedCash").GetDecimal());
+            var payout = new { requestId = Guid.NewGuid(), kind = "cash_out", amount = 5000m, reason = "Synthetic payout" };
+            var payouts = await Task.WhenAll(
+                Call(cashier, "POST", path + "/movements", payout),
+                Call(cashier, "POST", path + "/movements", payout));
+            Assert.All(payouts, r => Assert.Equal(105000m, r.GetProperty("expectedCash").GetDecimal()));
+            var closed = await Call(cashier, "POST", path + "/close",
+                new { actualCash = 100000m, expectedCash = 105000m, reason = "Synthetic variance" });
+            Assert.Equal(-5000m, closed.GetProperty("shift").GetProperty("difference").GetDecimal());
+            Assert.Equal(6, (await Call(owner, "GET", $"/api/products/{productId}")).GetProperty("stok").GetInt32());
+            output.WriteLine("S4 duplicate transfer, receipt, shift and movement replay assertions passed.");
+        }
+
         output.WriteLine($"MODE {mode} cash {total}, sale {saleId}, tenant {Id(tenant)}, outlet {main}, second outlet {branch}, replay matched");
         if(restaurantOrder.HasValue) await Call(cashier,"POST",$"/api/restaurant/orders/{restaurantOrder}/close",new {transactionId=saleId});
         if(laundryOrder.HasValue) {
