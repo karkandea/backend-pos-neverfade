@@ -5,34 +5,38 @@ using NeverfadePos.Api.Common;
 using NeverfadePos.Api.Data;
 using NeverfadePos.Api.DTOs.Retail;
 using NeverfadePos.Api.Entities;
+using NeverfadePos.Api.Services.Stock;
 
 namespace NeverfadePos.Api.Services.Retail;
 
 public sealed class RetailReturnService(
     AppDbContext db,
-    CurrentUser currentUser)
+    CurrentUser currentUser,
+    IStockBalanceService stockBalances)
     : IRetailReturnService
 {
     public async Task<List<RetailReturnDto>> GetByTransactionAsync(
         Guid transactionId,
+        Guid outletId,
         CancellationToken cancellationToken = default)
     {
         return await db.RetailReturns
             .AsNoTracking()
             .Include(x => x.Items)
-            .Where(x => x.TransactionId == transactionId)
+            .Where(x => x.TransactionId == transactionId && x.Transaction!.OutletId == outletId)
             .OrderByDescending(x => x.CreatedAt)
             .Select(x => MapDto(x))
             .ToListAsync(cancellationToken);
     }
     public async Task<RetailReturnDto> GetByIdAsync(
         Guid id,
+        Guid outletId,
         CancellationToken cancellationToken = default)
     {
         var entity = await db.RetailReturns
             .AsNoTracking()
             .Include(x => x.Items)
-            .SingleOrDefaultAsync(x => x.Id == id, cancellationToken);
+            .SingleOrDefaultAsync(x => x.Id == id && x.Transaction!.OutletId == outletId, cancellationToken);
 
         return entity is null
             ? throw new KeyNotFoundException("Retur/tukar tidak ditemukan.")
@@ -41,6 +45,7 @@ public sealed class RetailReturnService(
 
     public async Task<RetailReturnDto> CreateAsync(
         CreateRetailReturnDto request,
+        Guid outletId,
         CancellationToken cancellationToken = default)
     {
         EnsureIdentity();
@@ -53,7 +58,7 @@ public sealed class RetailReturnService(
             .SingleOrDefaultAsync(x => x.IdempotencyKey == key, cancellationToken);
 
         if (existing is not null)
-            return MapDto(existing);
+            return await ReplayAsync(existing, request, outletId, cancellationToken);
         await using var trx = await db.Database.BeginTransactionAsync(
             IsolationLevel.Serializable,
             cancellationToken);
@@ -65,12 +70,12 @@ public sealed class RetailReturnService(
         if (existing is not null)
         {
             await trx.CommitAsync(cancellationToken);
-            return MapDto(existing);
+            return await ReplayAsync(existing, request, outletId, cancellationToken);
         }
 
         var transaction = await db.Transactions
             .Include(x => x.Items)
-            .SingleOrDefaultAsync(x => x.Id == request.TransactionId, cancellationToken)
+            .SingleOrDefaultAsync(x => x.Id == request.TransactionId && x.OutletId == outletId, cancellationToken)
             ?? throw new KeyNotFoundException("Transaksi asal tidak ditemukan.");
 
         if (transaction.Status != TransactionStatuses.Paid)
@@ -131,7 +136,7 @@ public sealed class RetailReturnService(
         await db.SaveChangesAsync(cancellationToken);
         await trx.CommitAsync(cancellationToken);
 
-        return await GetByIdAsync(entity.Id, cancellationToken);
+        return await GetByIdAsync(entity.Id, outletId, cancellationToken);
     }
 
     private async Task ProcessItemAsync(
@@ -179,30 +184,16 @@ public sealed class RetailReturnService(
         }
         if (request.Restock && source.TracksStock)
         {
-            if (originalVariant is not null)
-                originalVariant.Stok += request.Quantity;
-
-            product.Stok += request.Quantity;
-            AddStockHistory(
-                product,
-                originalVariant,
-                request.Quantity,
-                product.Stok,
+            await stockBalances.AdjustAsync(product, originalVariant, request.Quantity,
                 parent.Type == RetailReturnTypes.Exchange ? "exchange_return" : "return",
-                parent.ReturnNumber);
+                $"Retur/Tukar {parent.ReturnNumber}", currentUser.Username ?? "", cancellationToken);
         }
 
         if (replacement is not null && source.TracksStock)
         {
-            replacement.Stok -= request.Quantity;
-            product.Stok -= request.Quantity;
-            AddStockHistory(
-                product,
-                replacement,
-                -request.Quantity,
-                product.Stok,
-                "exchange_out",
-                parent.ReturnNumber);
+            await stockBalances.AdjustAsync(product, replacement, -request.Quantity,
+                "exchange_out", $"Retur/Tukar {parent.ReturnNumber}",
+                currentUser.Username ?? "", cancellationToken);
         }
 
         var itemRefund = parent.Type == RetailReturnTypes.Return
@@ -252,35 +243,31 @@ public sealed class RetailReturnService(
         if (replacement.ProductId != source.ProductId)
             throw new InvalidOperationException("Exchange hanya boleh ke varian lain dari produk yang sama.");
 
-        if (replacement.Stok < request.Quantity)
+        if (await stockBalances.GetVariantAvailableUnitsAsync(source.ProductId, replacement.Id, cancellationToken) < request.Quantity)
             throw new InvalidOperationException("Stok varian pengganti tidak mencukupi.");
 
         return replacement;
     }
 
-    private void AddStockHistory(
-        NeverfadePos.Api.Entities.Product product,
-        ProductVariant? variant,
-        int delta,
-        int endingStock,
-        string type,
-        string returnNumber)
+    private async Task<RetailReturnDto> ReplayAsync(
+        RetailReturn existing, CreateRetailReturnDto request, Guid outletId,
+        CancellationToken cancellationToken)
     {
-        db.StockHistories.Add(new NeverfadePos.Api.Entities.StockHistory
-        {
-            TenantId = currentUser.TenantId!.Value,
-            ProdukId = product.Id,
-            ProdukNama = product.Nama,
-            ProductVariantId = variant?.Id,
-            VariantSku = variant?.Sku ?? string.Empty,
-            VariantLabel = variant?.Label ?? string.Empty,
-            Tipe = type,
-            Jumlah = delta,
-            StokAkhir = endingStock,
-            Keterangan = $"Retur/Tukar {returnNumber}",
-            User = currentUser.Username ?? ""
-        });
+        var visible = await db.Transactions.AsNoTracking().AnyAsync(
+            x => x.Id == existing.TransactionId && x.OutletId == outletId, cancellationToken);
+        var sameItems = existing.Items.Count == request.Items.Count &&
+            request.Items.All(item => existing.Items.Any(saved =>
+                saved.TransactionItemId == item.TransactionItemId &&
+                saved.Quantity == item.Quantity && saved.Restock == item.Restock &&
+                saved.ReplacementVariantId == item.ReplacementVariantId));
+        if (!visible || existing.TransactionId != request.TransactionId ||
+            existing.Type != request.Type.Trim() || existing.Reason != request.Reason.Trim() ||
+            existing.Notes != request.Notes.Trim() || !sameItems)
+            throw new TenantApiException(409, "RETURN_IDEMPOTENCY_CONFLICT",
+                "Idempotency key sudah digunakan untuk permintaan lain.");
+        return MapDto(existing);
     }
+
     private static decimal CalculateRefund(
         NeverfadePos.Api.Entities.Transaction transaction,
         TransactionItem item,
