@@ -1,0 +1,16 @@
+# S3 — I01 Midtrans checkpoint (2026-12-01)
+
+## Scope and status
+- S3 backend/frontend branches `feat/s3-midtrans-sandbox-20261201` originate from integrated S2 (not main). Production stays S2, Payments Mode Disabled. No live keys, calls, payment attempts or DB mutation.
+- New Midtrans sandbox-only transport is registered in DI but intentionally not routed from checkout yet. It uses fixed sandbox hosts, Basic auth, immutable Neverfade order id, whole positive IDR, Snap `other_qris` and 10-minute payment/page expiry, validated redirect, exact merchant/order/currency status and SHA512 notification verification (separate signing key if configured). A provider 404 is not proof of failure/cancellation. Settlement only for verified QRIS; do not trust client status or callback body alone.
+- Legacy Xendit expiry reconciliation now explicitly filters Xendit rows. Never remove historical routes/ledger or webhook handlers while pending attempts exist.
+- Initial transport + payment mode tests passed 18/18 at d412a2a; rerun final branch after correcting documented Snap payment channel. No external sandbox credentials were found among nonempty Midtrans environment variable names in active Neverfade container. No cross-project credentials reused.
+
+## Next implementation steps
+1. Add explicit new-provider selection and sandbox tenant allowlist; fail closed for missing project-specific keys/merchant id. Keep live disabled. Do not expose secrets in responses/logs.
+2. Wire Snap create into existing immutable payment draft: under tenant stock lock recheck open attempts, persist provider/reference first, call Snap once, retain uncertain outcome. The historical migration `20260913103510_AddHostedXenditCheckout` already added CheckoutUrl/ProviderSessionId columns; inspect actual schema, model snapshot, clean-install parity before mapping. Never encode a hosted URL as raw QR payload. Preserve Xendit rows and route keys.
+3. Midtrans notification endpoint: verify signature and retrieve current status via authenticated GET, resolve persisted provider/reference and exact IDR amount, tenant/outlet scope from DB, lock, record event idempotently, use shared stock/ledger finalizer once. Unknown/404/mismatch or refunds never become paid. Verify terminal states with provider; separate session cancellation from initiated payment cancellation. No new charge while prior attempt uncertain.
+4. Frontend hosted Snap checkout URL with strict sandbox host allowlist, recover same attempt on reload, no trusting redirect or browser callbacks. Keep cash flow and legacy QR display intact. Owner attention queue for unresolved attempts.
+5. Tests: provider contract/mismatch/signature, cross-tenant/outlet, duplicate/concurrent callback, response-lost, status/cancel race, real PostgreSQL and browser E2E. Then authenticated sandbox merchant smoke with explicit synthetic tenant. Only deploy enabled route after these gates. Live routing requires separate approval.
+
+References: https://docs.midtrans.com/reference/backend-integration ; https://docs.midtrans.com/reference/other-qris ; https://docs.midtrans.com/reference/get-transaction-status ; https://docs.midtrans.com/docs/https-notification-webhooks ; https://docs.midtrans.com/reference/cancel-a-snap-session
