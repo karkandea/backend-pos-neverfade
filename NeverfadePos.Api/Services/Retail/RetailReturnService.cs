@@ -6,6 +6,7 @@ using NeverfadePos.Api.Data;
 using NeverfadePos.Api.DTOs.Retail;
 using NeverfadePos.Api.Entities;
 using NeverfadePos.Api.Services.Stock;
+using NeverfadePos.Api.Services.Sales;
 
 namespace NeverfadePos.Api.Services.Retail;
 
@@ -59,9 +60,9 @@ public sealed class RetailReturnService(
 
         if (existing is not null)
             return await ReplayAsync(existing, request, outletId, cancellationToken);
-        await using var trx = await db.Database.BeginTransactionAsync(
-            IsolationLevel.Serializable,
-            cancellationToken);
+        await using var trx = db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken) : null;
+        await TenantStockLock.AcquireAsync(db, currentUser.TenantId!.Value, cancellationToken);
 
         existing = await db.RetailReturns
             .Include(x => x.Items)
@@ -69,7 +70,7 @@ public sealed class RetailReturnService(
 
         if (existing is not null)
         {
-            await trx.CommitAsync(cancellationToken);
+            if (trx is not null) await trx.CommitAsync(cancellationToken);
             return await ReplayAsync(existing, request, outletId, cancellationToken);
         }
 
@@ -134,7 +135,7 @@ public sealed class RetailReturnService(
         }
 
         await db.SaveChangesAsync(cancellationToken);
-        await trx.CommitAsync(cancellationToken);
+        if (trx is not null) await trx.CommitAsync(cancellationToken);
 
         return await GetByIdAsync(entity.Id, outletId, cancellationToken);
     }
