@@ -63,4 +63,52 @@ public sealed partial class AdvancedRetailApiTests
         Assert.Equal(75m, audit.AdjustedUnitPrice);
         Assert.Equal("Promo khusus", audit.Reason);
     }
+
+    [Fact]
+    public async Task PriceOverride_RevokedAdminDelegationBlocksExistingQuoteCommit()
+    {
+        await using var factory = new AdvancedRetailFactory();
+        await EnableFashionRetailAsync(factory);
+        using var owner = await AuthClientAsync(factory, "owner");
+        using var admin = await AuthClientAsync(factory, "admin");
+        var priced = await CreatePricedVariantAsync(owner, "S1-OVERRIDE-REVOKED");
+        var outlet = Assert.Single((await owner.GetFromJsonAsync<List<OutletDto>>("/api/outlets"))!);
+        owner.DefaultRequestHeaders.Add("X-Outlet-Id", outlet.Id.ToString());
+        admin.DefaultRequestHeaders.Add("X-Outlet-Id", outlet.Id.ToString());
+
+        var delegated = await owner.PutAsJsonAsync("/api/retail/price-override-policy",
+            new { enabled = true, allowedRoles = new[] { "admin" } });
+        Assert.Equal(HttpStatusCode.OK, delegated.StatusCode);
+
+        var quoteResponse = await admin.PostAsJsonAsync("/api/v2/sales/quotes", new
+        {
+            outletId = outlet.Id,
+            lines = new[] { new { productId = priced.Product.Id, variantId = priced.Variant.Id, quantity = 1m,
+                priceAdjustment = new { unitPrice = 75m, reason = "Promo khusus" } } }
+        });
+        Assert.Equal(HttpStatusCode.OK, quoteResponse.StatusCode);
+        var quote = (await quoteResponse.Content.ReadFromJsonAsync<SaleQuoteResponseDto>())!.Data;
+        var adjustmentId = Assert.Single(quote.Lines).PriceAdjustmentId;
+        Assert.NotNull(adjustmentId);
+
+        var revoked = await owner.PutAsJsonAsync("/api/retail/price-override-policy",
+            new { enabled = true, allowedRoles = new[] { "owner" } });
+        Assert.Equal(HttpStatusCode.OK, revoked.StatusCode);
+        admin.DefaultRequestHeaders.Add("Idempotency-Key", Guid.NewGuid().ToString("N"));
+        var commit = await admin.PostAsJsonAsync("/api/v2/sales/cash", new
+            { quoteId = quote.QuoteId, quoteVersion = quote.QuoteVersion, amountReceived = quote.Total });
+        Assert.Equal(HttpStatusCode.Forbidden, commit.StatusCode);
+        Assert.Contains("PRICE_OVERRIDE_NOT_ALLOWED", await commit.Content.ReadAsStringAsync());
+
+        await AssertStockAsync(factory, priced.Product.Id, priced.Variant.Id, 10, 10);
+        await using var scope = factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var tenantId = await db.Tenants.Select(x => x.Id).SingleAsync();
+        using var tenantScope = scope.ServiceProvider.GetRequiredService<ITrustedTenantExecutionScope>()
+            .Begin(tenantId, "s1-revoked-override-audit");
+        Assert.Equal(0, await db.Transactions.CountAsync());
+        var audit = await db.PriceAdjustments.SingleAsync(x => x.Id == adjustmentId);
+        Assert.Null(audit.TransactionId);
+        Assert.Null(audit.TransactionItemId);
+    }
 }
