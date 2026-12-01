@@ -192,6 +192,38 @@ public sealed partial class AdvancedRetailApiTests
         await AssertStockAsync(factory, setup.Product.Id, setup.Variant.Id, 5, 5);
     }
 
+    [Fact]
+    public async Task Return_CannotReadOrMutateSaleFromDifferentOutlet()
+    {
+        await using var factory = new AdvancedRetailFactory();
+        await EnableFashionRetailAsync(factory);
+        using var owner = await AuthClientAsync(factory, "owner");
+        var setup = await CreatePricedVariantAsync(owner, "TSHIRT-OUTLET");
+        var saleResponse = await PostCashAsync(owner, setup.Product.Id, setup.Variant.Id, setup.Level.Id, 6, 80m);
+        Assert.Equal(HttpStatusCode.OK, saleResponse.StatusCode);
+        var sale = (await saleResponse.Content.ReadFromJsonAsync<TransactionDto>())!;
+        var item = Assert.Single(sale.Items);
+        var request = NewReturnRequest(sale.Id, item.TransactionItemId, 1, true, "return-outlet-isolation");
+        var first = await owner.PostAsJsonAsync("/api/retail/returns", request);
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        var saved = (await first.Content.ReadFromJsonAsync<RetailReturnDto>())!;
+
+        var created = await owner.PostAsJsonAsync("/api/outlets", new {
+            code = "S2-B", name = "Outlet S2 B", address = "", phone = "", timeZoneId = "Asia/Jakarta"
+        });
+        Assert.True(created.IsSuccessStatusCode, await created.Content.ReadAsStringAsync());
+        var outlet = (await created.Content.ReadFromJsonAsync<NeverfadePos.Api.DTOs.Outlet.OutletDto>())!;
+        owner.DefaultRequestHeaders.Remove("X-Outlet-Id");
+        owner.DefaultRequestHeaders.Add("X-Outlet-Id", outlet.Id.ToString());
+        var hidden = await owner.GetFromJsonAsync<List<RetailReturnDto>>($"/api/retail/returns?transactionId={sale.Id}");
+        Assert.Empty(hidden!);
+        Assert.Equal(HttpStatusCode.NotFound, (await owner.GetAsync($"/api/retail/returns/{saved.Id}")).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await owner.PostAsJsonAsync("/api/retail/returns", request)).StatusCode);
+        request.IdempotencyKey = "return-outlet-isolation-new";
+        Assert.Equal(HttpStatusCode.NotFound, (await owner.PostAsJsonAsync("/api/retail/returns", request)).StatusCode);
+        await AssertStockAsync(factory, setup.Product.Id, setup.Variant.Id, 5, 5);
+    }
+
     private static CreateRetailReturnDto NewReturnRequest(
         Guid transactionId,
         Guid transactionItemId,
