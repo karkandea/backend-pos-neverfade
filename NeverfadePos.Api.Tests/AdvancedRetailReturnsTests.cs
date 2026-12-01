@@ -173,6 +173,25 @@ public sealed partial class AdvancedRetailApiTests
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
     }
 
+    [Fact]
+    public async Task Return_ReusedKeyWithChangedQuantity_IsRejected()
+    {
+        await using var factory = new AdvancedRetailFactory();
+        await EnableFashionRetailAsync(factory);
+        using var owner = await AuthClientAsync(factory, "owner");
+        var setup = await CreatePricedVariantAsync(owner, "TSHIRT-REPLAY");
+        var saleResponse = await PostCashAsync(owner, setup.Product.Id, setup.Variant.Id, setup.Level.Id, 6, 80m);
+        var sale = (await saleResponse.Content.ReadFromJsonAsync<TransactionDto>())!;
+        var item = Assert.Single(sale.Items);
+        var request = NewReturnRequest(sale.Id, item.TransactionItemId, 1, true, "return-replay-conflict");
+        Assert.Equal(HttpStatusCode.OK, (await owner.PostAsJsonAsync("/api/retail/returns", request)).StatusCode);
+        request.Items[0].Quantity = 2;
+        var replay = await owner.PostAsJsonAsync("/api/retail/returns", request);
+        Assert.Equal(HttpStatusCode.Conflict, replay.StatusCode);
+        Assert.Contains("RETURN_IDEMPOTENCY_CONFLICT", await replay.Content.ReadAsStringAsync());
+        await AssertStockAsync(factory, setup.Product.Id, setup.Variant.Id, 5, 5);
+    }
+
     private static CreateRetailReturnDto NewReturnRequest(
         Guid transactionId,
         Guid transactionItemId,
