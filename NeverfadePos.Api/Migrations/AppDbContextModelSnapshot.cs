@@ -1612,6 +1612,81 @@ namespace NeverfadePos.Api.Migrations
                         });
                 });
 
+            modelBuilder.Entity("NeverfadePos.Api.Entities.SaleQuote", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("ConsumedTransactionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("CreatedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("IdempotencyKey")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<string>("IdempotencyRequestHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<Guid>("OutletId")
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal?>("PreparedAmountReceived")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<DateTime?>("PreparedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("QuoteVersion")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("SnapshotJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("Total")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("TenantId", "QuoteVersion")
+                        .IsUnique();
+
+                    b.HasIndex("TenantId", "OutletId", "ExpiresAt");
+
+                    b.HasIndex("TenantId", "OutletId", "IdempotencyKey")
+                        .IsUnique();
+
+                    b.HasIndex("TenantId", "OutletId", "CreatedByUserId", "PreparedAt");
+
+                    b.ToTable("sale_quotes", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_sale_quotes_Status", "\"Status\" IN ('quoted', 'consumed', 'abandoned')");
+
+                            t.HasCheckConstraint("CK_sale_quotes_Total", "\"Total\" >= 0");
+                        });
+                });
+
             modelBuilder.Entity("NeverfadePos.Api.Entities.Settings", b =>
                 {
                     b.Property<Guid>("Id")
