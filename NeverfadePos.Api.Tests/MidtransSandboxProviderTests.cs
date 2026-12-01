@@ -19,10 +19,11 @@ public sealed class MidtransSandboxProviderTests
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) => respond(request);
     }
     private static MidtransSandboxProvider Provider(Func<HttpRequestMessage, Task<HttpResponseMessage>> respond,
-        string key = Key, string notificationKey = "") =>
+        string key = Key, string notificationKey = "", string previousNotificationKey = "") =>
         new(new HttpClient(new Handler(respond)), Options.Create(new MidtransSandboxOptions
         {
-            ServerKey = key, MerchantId = Merchant, NotificationSigningKey = notificationKey
+            ServerKey = key, MerchantId = Merchant, NotificationSigningKey = notificationKey,
+            PreviousNotificationSigningKey = previousNotificationKey
         }));
     private static Task<HttpResponseMessage> Reply(string json, HttpStatusCode code = HttpStatusCode.OK) =>
         Task.FromResult(new HttpResponseMessage(code) { Content = new StringContent(json, Encoding.UTF8, "application/json") });
@@ -117,14 +118,22 @@ public sealed class MidtransSandboxProviderTests
     }
 
     [Fact]
-    public void ValidatesSignatureUsingExactAmountTextAndConfiguredSigningKey()
+    public void AcceptsCurrentAndPreviousSignatureSecretsDuringRotation()
     {
-        const string signingKey = "fixture-separate-signing-key";
-        var provider = Provider(_ => throw new InvalidOperationException(), notificationKey: signingKey);
+        const string currentKey = "fixture-current-signing-key";
+        const string previousKey = "fixture-previous-signing-key";
+        var provider = Provider(_ => throw new InvalidOperationException(),
+            notificationKey: currentKey, previousNotificationKey: previousKey);
         var notification = new MidtransNotification { OrderId = Order, StatusCode = "200", GrossAmount = "75000.00" };
+
         notification.SignatureKey = Convert.ToHexString(SHA512.HashData(
-            Encoding.UTF8.GetBytes(Order + "200" + "75000.00" + signingKey)));
+            Encoding.UTF8.GetBytes(Order + "200" + "75000.00" + currentKey)));
         Assert.True(provider.VerifyNotification(notification));
+
+        notification.SignatureKey = Convert.ToHexString(SHA512.HashData(
+            Encoding.UTF8.GetBytes(Order + "200" + "75000.00" + previousKey)));
+        Assert.True(provider.VerifyNotification(notification));
+
         notification.GrossAmount = "75000";
         Assert.False(provider.VerifyNotification(notification));
         notification.SignatureKey = new string('Z', 128);
