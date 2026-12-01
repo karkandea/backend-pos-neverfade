@@ -130,13 +130,15 @@ public sealed class MidtransSandboxProvider(HttpClient client, IOptions<Midtrans
         if (!ValidOrder(notification.OrderId) || notification.StatusCode is not { Length: 3 } ||
             !notification.StatusCode.All(char.IsAsciiDigit) || notification.GrossAmount is not { Length: > 0 and <= 32 } ||
             notification.SignatureKey is not { Length: 128 }) return false;
-        var serverKey = Key();
-        var key = string.IsNullOrWhiteSpace(options.Value.NotificationSigningKey) ? serverKey : options.Value.NotificationSigningKey;
+        // Midtrans now issues a dedicated Signature Secret Key for notifications.
+        // Never fall back to the API Server Key for signature verification.
+        var signingKey = options.Value.NotificationSigningKey;
+        if (string.IsNullOrWhiteSpace(signingKey)) return false;
         try
         {
             var supplied = Convert.FromHexString(notification.SignatureKey);
             var expected = SHA512.HashData(Encoding.UTF8.GetBytes(
-                notification.OrderId + notification.StatusCode + notification.GrossAmount + key));
+                notification.OrderId + notification.StatusCode + notification.GrossAmount + signingKey));
             return CryptographicOperations.FixedTimeEquals(supplied, expected);
         }
         catch (FormatException) { return false; }
