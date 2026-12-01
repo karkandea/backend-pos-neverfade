@@ -18,7 +18,12 @@ namespace NeverfadePos.Api.Controllers;
 public sealed class RetailPriceApprovalController(AppDbContext db, CurrentUser user,
     IOutletExecutionContext outletContext) : ControllerBase
 {
-    public sealed record DecisionRequest(Guid QuoteVersion, bool Approve, [property: Required, MaxLength(200)] string Reason);
+    public sealed class DecisionRequest
+    {
+        public Guid QuoteVersion { get; set; }
+        [Required] public bool? Approve { get; set; }
+        [Required, MaxLength(200)] public string Reason { get; set; } = "";
+    }
     [HttpGet]
     public async Task<ActionResult> List(CancellationToken ct)
     {
@@ -54,9 +59,9 @@ public sealed class RetailPriceApprovalController(AppDbContext db, CurrentUser u
         if (!dto.ApprovalRequired || quote.CreatedByUserId == owner || request.QuoteVersion != quote.QuoteVersion ||
             dto.Status != "pending_approval" || quote.PreparedAt != null || quote.IdempotencyKey != null)
             throw new TenantApiException(409, "PRICE_APPROVAL_NOT_PENDING", "Pengajuan tidak lagi dapat diproses.");
-        if (request.Approve && !await db.Settings.AsNoTracking().AnyAsync(x => x.RetailPriceOverrideEnabled, ct))
+        if (request.Approve == true && !await db.Settings.AsNoTracking().AnyAsync(x => x.RetailPriceOverrideEnabled, ct))
             throw new TenantApiException(403, "PRICE_OVERRIDE_NOT_ALLOWED", "Fitur perubahan harga dinonaktifkan.");
-        db.TenantAuditEvents.Add(PriceApproval.CreateDecision(quote, owner, request.Approve, request.Reason.Trim()));
+        db.TenantAuditEvents.Add(PriceApproval.CreateDecision(quote, owner, request.Approve == true, request.Reason.Trim()));
         await db.SaveChangesAsync(ct);
         if (tx is not null) await tx.CommitAsync(ct);
         await PriceApproval.ApplyStatusAsync(db, quote, dto, ct);
