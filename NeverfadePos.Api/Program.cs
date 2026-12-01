@@ -28,6 +28,7 @@ using NeverfadePos.Api.Services.Restaurant;
 using NeverfadePos.Api.Services.Laundry;
 using NeverfadePos.Api.Services.Retail;
 using NeverfadePos.Api.Payments.Xendit;
+using NeverfadePos.Api.Payments.Midtrans;
 using NeverfadePos.Api.Payments;
 using NeverfadePos.Api.Services.Outlet;
 using NeverfadePos.Api.Services.Settings;
@@ -150,6 +151,10 @@ builder.Services.AddRateLimiter(options =>
 builder.Services.AddHttpContextAccessor();
 
 builder.Services.Configure<XenditOptions>(builder.Configuration.GetSection("Xendit"));
+builder.Services.Configure<MidtransSandboxOptions>(builder.Configuration.GetSection("Midtrans:Sandbox"));
+builder.Services.AddHttpClient<IMidtransSandboxProvider, MidtransSandboxProvider>(client =>
+    client.Timeout = TimeSpan.FromSeconds(20))
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.Configure<PaymentModeOptions>(builder.Configuration.GetSection("Payments"));
 builder.Services.Configure<WahaOptions>(builder.Configuration.GetSection("Waha"));
 builder.Services.AddSingleton<IPaymentModeGate, PaymentModeGate>();
