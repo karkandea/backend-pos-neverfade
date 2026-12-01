@@ -62,6 +62,17 @@ public sealed partial class AdvancedRetailApiTests
         Assert.Equal(100m, audit.ReferenceUnitPrice);
         Assert.Equal(75m, audit.AdjustedUnitPrice);
         Assert.Equal("Promo khusus", audit.Reason);
+        var response = await owner.GetAsync($"/api/retail/price-audit/{sale.Id}");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var payload = await response.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
+        var entry = Assert.Single(payload.EnumerateArray());
+        Assert.Equal(75m, entry.GetProperty("adjustedUnitPrice").GetDecimal());
+        Assert.Equal("Promo khusus", entry.GetProperty("reason").GetString());
+        using var cashier = await AuthClientAsync(factory, "kasir");
+        Assert.Equal(HttpStatusCode.Forbidden,
+            (await cashier.GetAsync($"/api/retail/price-audit/{sale.Id}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound,
+            (await owner.GetAsync($"/api/retail/price-audit/{Guid.NewGuid()}")).StatusCode);
     }
 
     [Fact]
