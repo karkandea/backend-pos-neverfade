@@ -24,6 +24,11 @@ public sealed class StockHistoryController(
             cancellationToken));
     }
 
+    [HttpGet("skus")]
+    public async Task<ActionResult<List<StockSkuDto>>> GetSkus(
+        [FromQuery] Guid produkId, CancellationToken cancellationToken)
+        => Ok(await stockHistoryService.GetSkusAsync(produkId, cancellationToken));
+
     [Authorize(Roles = "owner,admin")]
     [HttpPost]
     public async Task<ActionResult<StockHistoryDto>> Create(

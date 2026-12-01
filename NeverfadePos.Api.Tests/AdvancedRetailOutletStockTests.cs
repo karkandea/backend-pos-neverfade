@@ -69,6 +69,43 @@ public sealed partial class AdvancedRetailApiTests
                 Keterangan = "Branch opening stock"
             });
         Assert.Equal(HttpStatusCode.OK, stockIn.StatusCode);
+        var movement = (await stockIn.Content.ReadFromJsonAsync<StockHistoryDto>())!;
+        Assert.Equal(branch.Id, movement.OutletId);
+        Assert.Equal(3, movement.StokAkhir);
+        var skuList = await branchClient.GetFromJsonAsync<List<StockSkuDto>>(
+            $"/api/stock-history/skus?produkId={product.Id}");
+        Assert.Equal(3, Assert.Single(skuList!).Stok);
+
+        // Missing reason and stale stocktake must not mutate any outlet balance.
+        var invalid = await branchClient.PostAsJsonAsync("/api/stock-history",
+            new { produkId = product.Id, tipe = "penyesuaian", stokFinal = 4, keterangan = "" });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, invalid.StatusCode);
+        var stale = await branchClient.PostAsJsonAsync("/api/stock-history",
+            new { produkId = product.Id, tipe = "penyesuaian", stokFinal = 4, expectedStok = 2, keterangan = "Opname QA" });
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        Assert.Contains("STOCK_COUNT_STALE", await stale.Content.ReadAsStringAsync());
+
+        // A zero-delta count is recorded as its own audit entry, not a prior movement.
+        var countRequest = new { movementId = Guid.NewGuid(), produkId = product.Id,
+            tipe = "penyesuaian", stokFinal = 3, expectedStok = 3, keterangan = "Opname cocok" };
+        var same = await branchClient.PostAsJsonAsync("/api/stock-history", countRequest);
+        Assert.Equal(HttpStatusCode.OK, same.StatusCode);
+        var count = (await same.Content.ReadFromJsonAsync<StockHistoryDto>())!;
+        Assert.NotEqual(movement.Id, count.Id);
+        Assert.Equal(branch.Id, count.OutletId);
+        Assert.Equal(0, count.Jumlah);
+        Assert.Equal(3, count.StokAkhir);
+        var replay = await branchClient.PostAsJsonAsync("/api/stock-history", countRequest);
+        Assert.Equal(HttpStatusCode.OK, replay.StatusCode);
+        Assert.Equal(count.Id, (await replay.Content.ReadFromJsonAsync<StockHistoryDto>())!.Id);
+        var wrongOutlet = await main.PostAsJsonAsync("/api/stock-history", countRequest);
+        Assert.Equal(HttpStatusCode.Conflict, wrongOutlet.StatusCode);
+        var changed = await branchClient.PostAsJsonAsync("/api/stock-history",
+            new { countRequest.movementId, countRequest.produkId, countRequest.tipe,
+                stokFinal = 4, countRequest.expectedStok, countRequest.keterangan });
+        Assert.Equal(HttpStatusCode.Conflict, changed.StatusCode);
+        var history = await branchClient.GetFromJsonAsync<List<StockHistoryDto>>("/api/stock-history");
+        Assert.Single(history!.Where(x => x.Id == count.Id));
 
         branchProduct = await branchClient.GetFromJsonAsync<ProductDto>(
             $"/api/products/{product.Id}");

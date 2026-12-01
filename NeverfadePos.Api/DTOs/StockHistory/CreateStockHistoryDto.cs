@@ -7,6 +7,13 @@ public sealed class CreateStockHistoryDto
     [Required]
     public Guid ProdukId { get; set; }
 
+    public Guid? MovementId { get; set; }
+
+    public Guid? ProductVariantId { get; set; }
+
+    [Range(0, int.MaxValue)]
+    public int? ExpectedStok { get; set; }
+
     [Required]
     [MaxLength(50)]
     public string Tipe { get; set; } = string.Empty;

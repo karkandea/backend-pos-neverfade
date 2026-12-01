@@ -8,6 +8,10 @@ public sealed class StockHistoryDto
 
     public Guid ProdukId { get; set; }
 
+    public Guid? ProductVariantId { get; set; }
+    public string VariantSku { get; set; } = string.Empty;
+    public string VariantLabel { get; set; } = string.Empty;
+
     public string ProdukNama { get; set; } = string.Empty;
 
     public string Tipe { get; set; } = string.Empty;
@@ -23,3 +27,5 @@ public sealed class StockHistoryDto
     // API field "tanggal" berasal dari CreatedAt entity.
     public DateTime Tanggal { get; set; }
 }
+
+public sealed record StockSkuDto(Guid? ProductVariantId, string Sku, string Label, int Stok);

@@ -21,7 +21,7 @@ public interface IStockBalanceService
         string reason, string user, CancellationToken cancellationToken = default);
     Task AdjustAsync(ProductEntity product, ProductVariant? variant, int delta,
         string movementType, string reason, string user,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default, Guid? movementId = null);
 }
 
 public sealed class StockBalanceService(
@@ -150,11 +150,11 @@ public sealed class StockBalanceService(
         string movementType,
         string reason,
         string user,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, Guid? movementId = null)
     {
         var balance = await GetOrCreateAsync(product, variant, cancellationToken);
         await AdjustCoreAsync(product, variant, balance, delta,
-            movementType, reason, user, cancellationToken);
+            movementType, reason, user, cancellationToken, movementId);
     }
 
     private Task AdjustCoreAsync(
@@ -165,7 +165,7 @@ public sealed class StockBalanceService(
         string movementType,
         string reason,
         string user,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, Guid? movementId = null)
     {
         if (delta == 0) return Task.CompletedTask;
 
@@ -195,6 +195,7 @@ public sealed class StockBalanceService(
 
         db.StockHistories.Add(new StockHistoryEntity
         {
+            Id = movementId ?? Guid.NewGuid(),
             TenantId = product.TenantId,
             OutletId = OutletId,
             ProdukId = product.Id,
