@@ -50,6 +50,8 @@ public class AppDbContext : DbContext
     public DbSet<TenantAuditEvent> TenantAuditEvents => Set<TenantAuditEvent>();
     public DbSet<StockHistory> StockHistories => Set<StockHistory>();
     public DbSet<StockBalance> StockBalances => Set<StockBalance>();
+    public DbSet<RegisterShift> RegisterShifts => Set<RegisterShift>();
+    public DbSet<CashMovement> CashMovements => Set<CashMovement>();
     public DbSet<StockTransfer> StockTransfers => Set<StockTransfer>();
     public DbSet<StockTransferLine> StockTransferLines => Set<StockTransferLine>();
     public DbSet<SaleQuote> SaleQuotes => Set<SaleQuote>();
@@ -144,6 +146,7 @@ public class AppDbContext : DbContext
     {
         ApplyOutletSnapshots();
         ValidatePriceAdjustmentWrites();
+        ValidateRegisterShiftWrites();
         ValidateTenantWrites();
 
         return base.SaveChanges();
@@ -154,6 +157,7 @@ public class AppDbContext : DbContext
     {
         ApplyOutletSnapshots();
         ValidatePriceAdjustmentWrites();
+        ValidateRegisterShiftWrites();
         ValidateTenantWrites();
 
         return base.SaveChanges(
@@ -165,6 +169,7 @@ public class AppDbContext : DbContext
     {
         ApplyOutletSnapshots();
         ValidatePriceAdjustmentWrites();
+        ValidateRegisterShiftWrites();
         ValidateTenantWrites();
 
         return base.SaveChangesAsync(
@@ -177,6 +182,7 @@ public class AppDbContext : DbContext
     {
         ApplyOutletSnapshots();
         ValidatePriceAdjustmentWrites();
+        ValidateRegisterShiftWrites();
         ValidateTenantWrites();
 
         return base.SaveChangesAsync(
@@ -235,6 +241,29 @@ public class AppDbContext : DbContext
                 if (!linkFields.Contains(property.Metadata.Name) || property.OriginalValue is not null)
                     throw new InvalidOperationException("Price adjustment audit data is immutable.");
             }
+        }
+    }
+
+    private void ValidateRegisterShiftWrites()
+    {
+        if (ChangeTracker.Entries<CashMovement>().Any(x =>
+            x.State is EntityState.Modified or EntityState.Deleted))
+            throw new InvalidOperationException("Cash movements are append-only.");
+        var closeFields = new HashSet<string>(StringComparer.Ordinal)
+        {
+            nameof(RegisterShift.ClosedAt), nameof(RegisterShift.ClosedByUserId),
+            nameof(RegisterShift.ExpectedCash), nameof(RegisterShift.ActualCash),
+            nameof(RegisterShift.Difference), nameof(RegisterShift.CloseReason)
+        };
+        foreach (var entry in ChangeTracker.Entries<RegisterShift>())
+        {
+            if (entry.State == EntityState.Deleted)
+                throw new InvalidOperationException("Shift history cannot be deleted.");
+            if (entry.State != EntityState.Modified) continue;
+            if (entry.Property(x => x.ClosedAt).OriginalValue is not null ||
+                entry.Entity.ClosedAt is null ||
+                entry.Properties.Any(x => x.IsModified && !closeFields.Contains(x.Metadata.Name)))
+                throw new InvalidOperationException("Only a one-time shift close may modify the shift.");
         }
     }
 

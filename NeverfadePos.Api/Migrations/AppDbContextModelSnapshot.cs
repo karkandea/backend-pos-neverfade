@@ -2243,6 +2243,58 @@ namespace NeverfadePos.Api.Migrations
                         });
                 });
 
+            modelBuilder.Entity("NeverfadePos.Api.Entities.RegisterShift", b =>
+                {
+                    b.Property<Guid>("Id").ValueGeneratedOnAdd().HasColumnType("uuid");
+                    b.Property<DateTime>("CreatedAt").HasColumnType("timestamp with time zone");
+                    b.Property<Guid>("TenantId").HasColumnType("uuid");
+                    b.Property<Guid>("OutletId").HasColumnType("uuid");
+                    b.Property<Guid>("CashierId").HasColumnType("uuid");
+                    b.Property<Guid>("OpenRequestId").HasColumnType("uuid");
+                    b.Property<decimal>("OpeningCash").HasPrecision(18, 2).HasColumnType("numeric(18,2)");
+                    b.Property<DateTime?>("ClosedAt").HasColumnType("timestamp with time zone");
+                    b.Property<Guid?>("ClosedByUserId").HasColumnType("uuid");
+                    b.Property<decimal?>("ExpectedCash").HasPrecision(18, 2).HasColumnType("numeric(18,2)");
+                    b.Property<decimal?>("ActualCash").HasPrecision(18, 2).HasColumnType("numeric(18,2)");
+                    b.Property<decimal?>("Difference").HasPrecision(18, 2).HasColumnType("numeric(18,2)");
+                    b.Property<string>("CloseReason").HasMaxLength(200).HasColumnType("character varying(200)");
+                    b.HasKey("Id");
+                    b.HasIndex("OutletId");
+                    b.HasIndex("TenantId", "OpenRequestId").IsUnique();
+                    b.HasIndex("TenantId", "OutletId", "CashierId").IsUnique().HasFilter("\"ClosedAt\" IS NULL");
+                    b.HasIndex("TenantId", "OutletId", "CreatedAt");
+                    b.ToTable("register_shifts", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_register_shifts_opening", "\"OpeningCash\" >= 0");
+                            t.HasCheckConstraint("CK_register_shifts_close", "(\"ClosedAt\" IS NULL AND \"ActualCash\" IS NULL AND \"ExpectedCash\" IS NULL AND \"Difference\" IS NULL AND \"ClosedByUserId\" IS NULL) OR (\"ClosedAt\" IS NOT NULL AND \"ActualCash\" >= 0 AND \"ActualCash\" IS NOT NULL AND \"ExpectedCash\" IS NOT NULL AND \"Difference\" = \"ActualCash\" - \"ExpectedCash\" AND \"Difference\" IS NOT NULL AND \"ClosedByUserId\" IS NOT NULL)");
+                        });
+                });
+
+            modelBuilder.Entity("NeverfadePos.Api.Entities.CashMovement", b =>
+                {
+                    b.Property<Guid>("Id").ValueGeneratedOnAdd().HasColumnType("uuid");
+                    b.Property<DateTime>("CreatedAt").HasColumnType("timestamp with time zone");
+                    b.Property<Guid>("TenantId").HasColumnType("uuid");
+                    b.Property<Guid>("RegisterShiftId").HasColumnType("uuid");
+                    b.Property<Guid>("RequestId").HasColumnType("uuid");
+                    b.Property<Guid>("ActorUserId").HasColumnType("uuid");
+                    b.Property<string>("Kind").IsRequired().HasMaxLength(20).HasColumnType("character varying(20)");
+                    b.Property<decimal>("Amount").HasPrecision(18, 2).HasColumnType("numeric(18,2)");
+                    b.Property<string>("Reason").IsRequired().HasMaxLength(200).HasColumnType("character varying(200)");
+                    b.Property<Guid?>("TransactionId").HasColumnType("uuid");
+                    b.Property<Guid?>("RetailReturnId").HasColumnType("uuid");
+                    b.HasKey("Id");
+                    b.HasIndex("RegisterShiftId");
+                    b.HasIndex("TenantId", "RequestId").IsUnique();
+                    b.HasIndex("TransactionId").IsUnique().HasFilter("\"TransactionId\" IS NOT NULL");
+                    b.HasIndex("RetailReturnId").IsUnique().HasFilter("\"RetailReturnId\" IS NOT NULL");
+                    b.ToTable("cash_movements", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_cash_movements_amount", "\"Amount\" > 0");
+                            t.HasCheckConstraint("CK_cash_movements_kind", "(\"Kind\" = 'sale' AND \"TransactionId\" IS NOT NULL AND \"RetailReturnId\" IS NULL) OR (\"Kind\" = 'refund' AND \"RetailReturnId\" IS NOT NULL AND \"TransactionId\" IS NULL) OR (\"Kind\" IN ('cash_in','cash_out') AND \"TransactionId\" IS NULL AND \"RetailReturnId\" IS NULL)");
+                        });
+                });
+
             modelBuilder.Entity("NeverfadePos.Api.Entities.StockHistory", b =>
                 {
                     b.Property<Guid>("Id")
@@ -3729,6 +3781,20 @@ namespace NeverfadePos.Api.Migrations
                     b.HasOne("NeverfadePos.Api.Entities.StockTransfer", null).WithMany("Lines").HasForeignKey("StockTransferId").OnDelete(DeleteBehavior.Restrict).IsRequired();
                     b.HasOne("NeverfadePos.Api.Entities.Product", null).WithMany().HasForeignKey("ProductId").OnDelete(DeleteBehavior.Restrict).IsRequired();
                     b.HasOne("NeverfadePos.Api.Entities.ProductVariant", null).WithMany().HasForeignKey("ProductVariantId").OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("NeverfadePos.Api.Entities.RegisterShift", b =>
+                {
+                    b.HasOne("NeverfadePos.Api.Entities.Tenant", null).WithMany().HasForeignKey("TenantId").OnDelete(DeleteBehavior.Restrict).IsRequired();
+                    b.HasOne("NeverfadePos.Api.Entities.Outlet", null).WithMany().HasForeignKey("OutletId").OnDelete(DeleteBehavior.Restrict).IsRequired();
+                });
+
+            modelBuilder.Entity("NeverfadePos.Api.Entities.CashMovement", b =>
+                {
+                    b.HasOne("NeverfadePos.Api.Entities.Tenant", null).WithMany().HasForeignKey("TenantId").OnDelete(DeleteBehavior.Restrict).IsRequired();
+                    b.HasOne("NeverfadePos.Api.Entities.RegisterShift", null).WithMany().HasForeignKey("RegisterShiftId").OnDelete(DeleteBehavior.Restrict).IsRequired();
+                    b.HasOne("NeverfadePos.Api.Entities.Transaction", null).WithMany().HasForeignKey("TransactionId").OnDelete(DeleteBehavior.Restrict);
+                    b.HasOne("NeverfadePos.Api.Entities.RetailReturn", null).WithMany().HasForeignKey("RetailReturnId").OnDelete(DeleteBehavior.Restrict);
                 });
 
             modelBuilder.Entity("NeverfadePos.Api.Entities.StockHistory", b =>

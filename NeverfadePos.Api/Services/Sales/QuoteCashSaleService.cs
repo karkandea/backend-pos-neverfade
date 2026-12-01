@@ -41,7 +41,8 @@ public sealed class QuoteCashSaleService(
     CurrentUser currentUser,
     IRetailSaleResolver resolver,
     IRetailPriceOverridePolicyService overridePolicy,
-    ITransactionService transactions) : IQuoteCashSaleService
+    ITransactionService transactions,
+    IConfiguration configuration) : IQuoteCashSaleService
 {
     private static readonly JsonSerializerOptions SnapshotOptions =
         new(JsonSerializerDefaults.Web);
@@ -301,6 +302,11 @@ public sealed class QuoteCashSaleService(
                 throw Invalid(409, "CASH_ATTEMPT_ALREADY_CLOSED", "Attempt sudah ditutup atau tidak dipersiapkan.");
             return MapPrepared(existingKey, alreadyPrepared);
         }
+
+        if (RegisterShiftPolicy.Enabled(configuration, tenantId) &&
+            !await db.RegisterShifts.AnyAsync(x => x.OutletId == outletId && x.CashierId == userId &&
+                x.ClosedAt == null, cancellationToken))
+            throw Invalid(409, "REGISTER_SHIFT_REQUIRED", "Buka shift sebelum menerima pembayaran tunai.");
 
         var quote = await db.SaleQuotes.SingleOrDefaultAsync(
             x => x.Id == request.QuoteId && x.OutletId == outletId &&

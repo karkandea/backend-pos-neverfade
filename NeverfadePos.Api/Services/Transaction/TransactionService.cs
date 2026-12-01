@@ -7,6 +7,7 @@ using NeverfadePos.Api.Entities;
 using NeverfadePos.Api.Services.Retail;
 using NeverfadePos.Api.Services.Sales;
 using NeverfadePos.Api.Services.Stock;
+using NeverfadePos.Api.Services.Outlet;
 
 namespace NeverfadePos.Api.Services.Transaction;
 
@@ -14,7 +15,9 @@ public sealed class TransactionService(
     AppDbContext db,
     CurrentUser currentUser,
     IRetailSaleResolver retailSaleResolver,
-    IStockBalanceService stockBalances)
+    IStockBalanceService stockBalances,
+    IOutletExecutionContext outletContext,
+    IConfiguration configuration)
     : ITransactionService
 {
     public async Task<List<TransactionDto>> GetAllAsync(
@@ -151,6 +154,14 @@ public sealed class TransactionService(
             ? await db.Database.BeginTransactionAsync(cancellationToken)
             : null;
         await TenantStockLock.AcquireAsync(db, currentUser.TenantId.Value, cancellationToken);
+        var activeOutlet = outletContext.OutletId
+            ?? throw new InvalidOperationException("Cash sale requires outlet scope.");
+        var shift = await db.RegisterShifts.SingleOrDefaultAsync(x =>
+            x.OutletId == activeOutlet && x.CashierId == currentUser.UserId.Value && x.ClosedAt == null,
+            cancellationToken);
+        if (shift is null && RegisterShiftPolicy.Enabled(configuration, currentUser.TenantId.Value))
+            throw new TenantApiException(409, "REGISTER_SHIFT_REQUIRED", "Buka shift sebelum menerima pembayaran tunai.");
+
 
         NeverfadePos.Api.Entities.Customer?
             customer = null;
@@ -354,6 +365,21 @@ public sealed class TransactionService(
             };
 
         db.Transactions.Add(entity);
+        if (shift is not null && entity.Total > 0m)
+        {
+            db.CashMovements.Add(new CashMovement
+            {
+                TenantId = currentUser.TenantId.Value,
+                RegisterShiftId = shift.Id,
+                RequestId = Guid.NewGuid(),
+                ActorUserId = currentUser.UserId.Value,
+                Kind = "sale",
+                Amount = entity.Total,
+                Reason = $"Transaksi {entity.NoTrx}",
+                TransactionId = entity.Id
+            });
+        }
+
 
         await db.SaveChangesAsync(
             cancellationToken);
