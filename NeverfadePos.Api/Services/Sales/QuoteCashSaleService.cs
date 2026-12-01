@@ -71,6 +71,7 @@ public sealed class QuoteCashSaleService(
         {
             if (existing.Id != request.QuoteId ||
                 existing.QuoteVersion != request.QuoteVersion ||
+                existing.CreatedByUserId != currentUser.UserId.Value ||
                 existing.IdempotencyRequestHash != hash ||
                 existing.PreparedAmountReceived is { } existingAmount && existingAmount != request.AmountReceived)
                 throw Invalid(409, "IDEMPOTENCY_KEY_REUSED",
@@ -118,6 +119,7 @@ public sealed class QuoteCashSaleService(
 
         var snapshot = JsonSerializer.Deserialize<SaleQuoteDto>(quote.SnapshotJson, SnapshotOptions)
             ?? throw new InvalidOperationException("Persisted quote snapshot invalid.");
+        await PriceApproval.RequireApprovedAsync(db, quote, snapshot, currentUser.UserId.Value, cancellationToken);
         if (snapshot.QuoteId != quote.Id || snapshot.QuoteVersion != quote.QuoteVersion ||
             snapshot.OutletId != outletId || snapshot.Total != quote.Total ||
             snapshot.Lines.Count is < 1 or > 100)
@@ -140,8 +142,12 @@ public sealed class QuoteCashSaleService(
                 throw Invalid(409, "QUOTE_STALE", "Harga acuan atau pilihan item berubah. Buat quote baru.");
             if (line.PriceAdjustmentId is { } adjustmentId)
             {
-                await overridePolicy.ValidateAdjustmentAsync(referencePrice, line.UnitPrice,
-                    line.PriceAdjustmentReason ?? string.Empty, line.PriceAdjustmentInternalNote, cancellationToken);
+                if (snapshot.ApprovalRequired)
+                    RetailPriceOverridePolicyService.ValidateValues(referencePrice, line.UnitPrice,
+                        line.PriceAdjustmentReason ?? string.Empty, line.PriceAdjustmentInternalNote);
+                else
+                    await overridePolicy.ValidateAdjustmentAsync(referencePrice, line.UnitPrice,
+                        line.PriceAdjustmentReason ?? string.Empty, line.PriceAdjustmentInternalNote, cancellationToken);
                 var audit = await db.PriceAdjustments.AsNoTracking().SingleOrDefaultAsync(x =>
                     x.Id == adjustmentId && x.QuoteId == quote.Id && x.QuoteVersion == quote.QuoteVersion &&
                     x.LineKey == line.LineKey && x.ActorUserId == currentUser.UserId.Value &&
@@ -246,7 +252,7 @@ public sealed class QuoteCashSaleService(
             throw new UnauthorizedAccessException();
         var sale = await db.SaleQuotes.AsNoTracking().SingleOrDefaultAsync(
             x => x.OutletId == outletId && x.IdempotencyKey == idempotencyKey &&
-                 x.Status == "consumed" && x.ConsumedTransactionId.HasValue,
+                 x.CreatedByUserId == currentUser.UserId.Value && x.Status == "consumed" && x.ConsumedTransactionId.HasValue,
             cancellationToken);
         if (sale?.ConsumedTransactionId is not { } transactionId)
             throw Invalid(404, "CASH_COMMIT_NOT_CONFIRMED",
@@ -307,6 +313,7 @@ public sealed class QuoteCashSaleService(
             throw Invalid(409, "QUOTE_ALREADY_PREPARED", "Quote telah digunakan untuk attempt lain.");
         if (quote.ExpiresAt <= DateTime.UtcNow)
             throw Invalid(409, "QUOTE_EXPIRED", "Quote sudah kedaluwarsa.");
+        await PriceApproval.RequireApprovedAsync(db, quote, PriceApproval.Read(quote), userId, cancellationToken);
         if (request.AmountReceived < quote.Total)
             throw Invalid(422, "CASH_AMOUNT_INSUFFICIENT", "Uang diterima kurang dari total transaksi.");
 
