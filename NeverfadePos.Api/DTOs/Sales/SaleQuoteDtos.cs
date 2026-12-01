@@ -5,6 +5,7 @@ namespace NeverfadePos.Api.DTOs.Sales;
 public sealed class CreateSaleQuoteRequestDto
 {
     public Guid OutletId { get; set; }
+    public bool RequestPriceApproval { get; set; }
     public Guid? CustomerId { get; set; }
     public string? DiscountCode { get; set; }
     [Range(0, 100)]
@@ -63,6 +64,9 @@ public sealed class SaleQuoteDto
     public Guid? CustomerId { get; set; }
     public DateTime ExpiresAt { get; set; }
     public string Status { get; set; } = "quoted";
+    public bool ApprovalRequired { get; set; }
+    public Guid? ApprovalActorUserId { get; set; }
+    public string? ApprovalDecisionReason { get; set; }
     public bool StockReserved { get; set; }
     public List<SaleQuoteLineDto> Lines { get; set; } = [];
     public decimal Subtotal { get; set; }
