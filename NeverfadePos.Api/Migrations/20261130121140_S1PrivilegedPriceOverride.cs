@@ -32,7 +32,7 @@ namespace NeverfadePos.Api.Migrations
                 nullable: false,
                 defaultValue: 0m);
 
-            migrationBuilder.Sql("UPDATE transaction_items SET \"ReferenceUnitPrice\" = \"HargaJual\" WHERE \"ReferenceUnitPrice\" = 0");
+            migrationBuilder.Sql("UPDATE transaction_items SET \"ReferenceUnitPrice\" = \"HargaJual\" WHERE \"ReferenceUnitPrice\" = 0;");
 
             migrationBuilder.AddColumn<string>(
                 name: "RetailPriceOverrideAllowedRolesJson",
