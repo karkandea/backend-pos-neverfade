@@ -84,7 +84,9 @@ public sealed class MidtransSandboxProvider(HttpClient client, IOptions<Midtrans
         req.Content = JsonContent.Create(new
         {
             transaction_details = new { order_id = orderId, gross_amount = amount },
-            enabled_payments = new[] { "qris" }
+            enabled_payments = new[] { "other_qris" },
+            expiry = new { unit = "minutes", duration = 10 },
+            page_expiry = new { unit = "minutes", duration = 10 }
         });
         using var res = await client.SendAsync(req, ct);
         if (!res.IsSuccessStatusCode)
@@ -128,7 +130,8 @@ public sealed class MidtransSandboxProvider(HttpClient client, IOptions<Midtrans
         if (!ValidOrder(notification.OrderId) || notification.StatusCode is not { Length: 3 } ||
             !notification.StatusCode.All(char.IsAsciiDigit) || notification.GrossAmount is not { Length: > 0 and <= 32 } ||
             notification.SignatureKey is not { Length: 128 }) return false;
-        var key = string.IsNullOrWhiteSpace(options.Value.NotificationSigningKey) ? Key() : options.Value.NotificationSigningKey;
+        var serverKey = Key();
+        var key = string.IsNullOrWhiteSpace(options.Value.NotificationSigningKey) ? serverKey : options.Value.NotificationSigningKey;
         try
         {
             var supplied = Convert.FromHexString(notification.SignatureKey);
