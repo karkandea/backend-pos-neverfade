@@ -50,6 +50,7 @@ public class AppDbContext : DbContext
     public DbSet<TenantAuditEvent> TenantAuditEvents => Set<TenantAuditEvent>();
     public DbSet<StockHistory> StockHistories => Set<StockHistory>();
     public DbSet<StockBalance> StockBalances => Set<StockBalance>();
+    public DbSet<NotificationOutbox> NotificationOutbox => Set<NotificationOutbox>();
     public DbSet<RegisterShift> RegisterShifts => Set<RegisterShift>();
     public DbSet<CashMovement> CashMovements => Set<CashMovement>();
     public DbSet<StockTransfer> StockTransfers => Set<StockTransfer>();

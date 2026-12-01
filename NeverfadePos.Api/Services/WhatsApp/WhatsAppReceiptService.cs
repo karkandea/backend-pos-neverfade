@@ -2,6 +2,9 @@ using System.Globalization;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
 using NeverfadePos.Api.Data;
+using NeverfadePos.Api.Auth;
+using NeverfadePos.Api.Common;
+using NeverfadePos.Api.Services.Sales;
 using NeverfadePos.Api.Entities;
 using NeverfadePos.Api.Services.Outlet;
 
@@ -16,13 +19,13 @@ public sealed record WhatsAppConnectionStatus(
     Guid? SenderId = null);
 
 public sealed record WhatsAppReceiptResult(
-    string PhoneMasked);
+    string PhoneMasked, string State = "accepted", Guid? MessageId = null);
 
 // An availability check only; never implies that a receipt was delivered.
 public sealed record WhatsAppReceiptAvailability(
     bool Configured,
     bool Connected,
-    string Status);
+    string Status, bool QueueAllowed = false);
 
 public interface IWhatsAppReceiptService
 {
@@ -49,14 +52,15 @@ public interface IWhatsAppReceiptService
     Task<WhatsAppReceiptResult> SendReceiptAsync(
         Guid transactionId,
         string phoneNumber,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default, bool consent = false);
 }
 
 public sealed class WhatsAppReceiptService(
     AppDbContext db,
     IOutletService outletService,
     IWhatsAppSenderResolver senderResolver,
-    IWahaClient wahaClient)
+    IWahaClient wahaClient,
+    IConfiguration? config = null, CurrentUser? actor = null, GowaClient? gowa = null)
     : IWhatsAppReceiptService
 {
     public async Task<WhatsAppReceiptAvailability> GetReceiptAvailabilityAsync(
@@ -74,6 +78,19 @@ public sealed class WhatsAppReceiptService(
         // then resolves the tenant's default active outlet, like SendReceiptAsync.
         // Enforce object-level outlet assignment before disclosing sender readiness.
         var outlet = await outletService.ResolveAsync(transaction.OutletId, cancellationToken);
+        if (config is not null && GowaRoute.Selected(config, outlet.TenantId, outlet.Id))
+        {
+            var device = GowaRoute.Device(config, outlet.TenantId, outlet.Id);
+            var ready = device is not null && gowa?.Configured == true;
+            var connected = false;
+            if (ready)
+            {
+                try { connected = await gowa!.ConnectedAsync(device!, cancellationToken); }
+                catch (Exception) when (!cancellationToken.IsCancellationRequested) { }
+            }
+            return new WhatsAppReceiptAvailability(ready, connected,
+                connected ? "WORKING" : ready ? "DEVICE_OFFLINE" : "NOT_CONFIGURED", ready);
+        }
         var sender = await senderResolver.FindDefaultAsync(
             outlet.Id, cancellationToken);
         if (sender is null)
@@ -97,6 +114,19 @@ public sealed class WhatsAppReceiptService(
         var outlet = await outletService.ResolveAsync(
             outletId,
             cancellationToken);
+        if (config is not null && GowaRoute.Selected(config, outlet.TenantId, outlet.Id))
+        {
+            var device = GowaRoute.Device(config, outlet.TenantId, outlet.Id);
+            var configured = device is not null && gowa?.Configured == true;
+            var connected = false;
+            if (configured)
+            {
+                try { connected = await gowa!.ConnectedAsync(device!, cancellationToken); }
+                catch (Exception) when (!cancellationToken.IsCancellationRequested) { }
+            }
+            return new WhatsAppConnectionStatus(configured, connected ? "WORKING" : "GOWA_DEVICE_OFFLINE",
+                null, "GOWA", outlet.Id);
+        }
         var sender = await senderResolver.FindDefaultAsync(
             outlet.Id,
             cancellationToken);
@@ -142,6 +172,9 @@ public sealed class WhatsAppReceiptService(
         var outlet = await outletService.ResolveAsync(
             outletId,
             cancellationToken);
+        if (config is not null && GowaRoute.Selected(config, outlet.TenantId, outlet.Id))
+            throw new TenantApiException(409, "GOWA_MANAGED_DEVICE", "Kelola koneksi perangkat GOWA melalui admin ops.");
+
         var sender = await senderResolver.GetOrCreateDefaultAsync(
             outlet.Id,
             cancellationToken);
@@ -164,6 +197,9 @@ public sealed class WhatsAppReceiptService(
         var outlet = await outletService.ResolveAsync(
             outletId,
             cancellationToken);
+        if (config is not null && GowaRoute.Selected(config, outlet.TenantId, outlet.Id))
+            throw new TenantApiException(409, "GOWA_MANAGED_DEVICE", "Kelola koneksi perangkat GOWA melalui admin ops.");
+
         var sender = await senderResolver.GetOrCreateDefaultAsync(
             outlet.Id,
             cancellationToken);
@@ -184,6 +220,9 @@ public sealed class WhatsAppReceiptService(
         var outlet = await outletService.ResolveAsync(
             outletId,
             cancellationToken);
+        if (config is not null && GowaRoute.Selected(config, outlet.TenantId, outlet.Id))
+            throw new TenantApiException(409, "GOWA_MANAGED_DEVICE", "Kelola koneksi perangkat GOWA melalui admin ops.");
+
         var sender = await senderResolver.FindDefaultAsync(
             outlet.Id,
             cancellationToken);
@@ -213,7 +252,7 @@ public sealed class WhatsAppReceiptService(
     public async Task<WhatsAppReceiptResult> SendReceiptAsync(
         Guid transactionId,
         string phoneNumber,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, bool consent = false)
     {
         var phone = WhatsAppPhone.NormalizeIndonesia(phoneNumber);
 
@@ -238,31 +277,6 @@ public sealed class WhatsAppReceiptService(
 
         // Sending a receipt must not bypass a revoked outlet assignment.
         var outlet = await outletService.ResolveAsync(transaction.OutletId, cancellationToken);
-        var sender = await senderResolver.FindDefaultAsync(
-            outlet.Id,
-            cancellationToken)
-            ?? throw new InvalidOperationException(
-                "WhatsApp outlet belum dikonfigurasi.");
-
-        var session = await wahaClient.GetSessionAsync(
-            sender.SessionName,
-            cancellationToken);
-
-        if (session is null ||
-            !string.Equals(
-                session.Status,
-                "WORKING",
-                StringComparison.OrdinalIgnoreCase))
-        {
-            throw new InvalidOperationException(
-                "WhatsApp outlet belum terhubung.");
-        }
-
-        await senderResolver.SyncStatusAsync(
-            sender,
-            session,
-            cancellationToken);
-
         var settings = await db.Settings
             .AsNoTracking()
             .FirstOrDefaultAsync(cancellationToken)
@@ -295,6 +309,60 @@ public sealed class WhatsAppReceiptService(
             transaction.MetodePembayaran,
             transaction.Dibayar,
             transaction.Kembalian);
+
+        var prior = await db.NotificationOutbox.AsNoTracking().SingleOrDefaultAsync(x =>
+            x.EventId == transaction.Id && x.Recipient == phone && x.Template == "receipt_v1", cancellationToken);
+        if (prior is not null)
+            return new WhatsAppReceiptResult(WhatsAppPhone.Mask(phone), prior.State, prior.Id);
+        if (config is not null && GowaRoute.Selected(config, transaction.TenantId, outlet.Id))
+        {
+            if (!consent || actor?.UserId is not Guid userId)
+                throw new TenantApiException(422, "RECEIPT_CONSENT_REQUIRED", "Konfirmasi izin pelanggan sebelum mengirim struk.");
+            var device = GowaRoute.Device(config, transaction.TenantId, outlet.Id);
+            if (device is null || gowa?.Configured != true)
+                throw new TenantApiException(409, "GOWA_ROUTE_UNAVAILABLE", "Perangkat GOWA outlet belum dikonfigurasi.");
+            if (message.Length > 12000)
+                throw new TenantApiException(422, "RECEIPT_TOO_LONG", "Struk terlalu panjang untuk WhatsApp.");
+            await using var tx = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+            await TenantStockLock.AcquireAsync(db, transaction.TenantId, cancellationToken);
+            prior = await db.NotificationOutbox.SingleOrDefaultAsync(x => x.EventId == transaction.Id &&
+                x.Recipient == phone && x.Template == "receipt_v1", cancellationToken);
+            if (prior is not null)
+                return new WhatsAppReceiptResult(WhatsAppPhone.Mask(phone), prior.State, prior.Id);
+            var now = DateTime.UtcNow;
+            var row = new NotificationOutbox { TenantId = transaction.TenantId, OutletId = outlet.Id,
+                EventId = transaction.Id, ConsentActorId = userId, ConsentedAt = now,
+                Recipient = phone, DeviceId = device, Message = message, NextAttemptAt = now, UpdatedAt = now };
+            db.NotificationOutbox.Add(row);
+            await db.SaveChangesAsync(cancellationToken);
+            if (tx is not null) await tx.CommitAsync(cancellationToken);
+            return new WhatsAppReceiptResult(WhatsAppPhone.Mask(phone), row.State, row.Id);
+        }
+
+        var sender = await senderResolver.FindDefaultAsync(
+            outlet.Id,
+            cancellationToken)
+            ?? throw new InvalidOperationException(
+                "WhatsApp outlet belum dikonfigurasi.");
+
+        var session = await wahaClient.GetSessionAsync(
+            sender.SessionName,
+            cancellationToken);
+
+        if (session is null ||
+            !string.Equals(
+                session.Status,
+                "WORKING",
+                StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                "WhatsApp outlet belum terhubung.");
+        }
+
+        await senderResolver.SyncStatusAsync(
+            sender,
+            session,
+            cancellationToken);
 
         await wahaClient.SendTextAsync(
             sender.SessionName,

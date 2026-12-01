@@ -2295,6 +2295,36 @@ namespace NeverfadePos.Api.Migrations
                         });
                 });
 
+            modelBuilder.Entity("NeverfadePos.Api.Entities.NotificationOutbox", b =>
+                {
+                    b.Property<Guid>("Id").ValueGeneratedOnAdd().HasColumnType("uuid");
+                    b.Property<DateTime>("CreatedAt").HasColumnType("timestamp with time zone");
+                    b.Property<Guid>("TenantId").HasColumnType("uuid");
+                    b.Property<Guid>("OutletId").HasColumnType("uuid");
+                    b.Property<Guid>("EventId").HasColumnType("uuid");
+                    b.Property<Guid>("ConsentActorId").HasColumnType("uuid");
+                    b.Property<DateTime>("ConsentedAt").HasColumnType("timestamp with time zone");
+                    b.Property<string>("Template").IsRequired().HasMaxLength(50).HasColumnType("character varying(50)");
+                    b.Property<string>("Recipient").IsRequired().HasMaxLength(32).HasColumnType("character varying(32)");
+                    b.Property<string>("DeviceId").IsRequired().HasMaxLength(220).HasColumnType("character varying(220)");
+                    b.Property<string>("Message").IsRequired().HasMaxLength(12000).HasColumnType("character varying(12000)");
+                    b.Property<string>("State").IsRequired().HasMaxLength(20).HasColumnType("character varying(20)");
+                    b.Property<int>("Attempts").HasColumnType("integer");
+                    b.Property<DateTime>("NextAttemptAt").HasColumnType("timestamp with time zone");
+                    b.Property<DateTime>("UpdatedAt").HasColumnType("timestamp with time zone");
+                    b.Property<string>("ProviderMessageId").HasMaxLength(220).HasColumnType("character varying(220)");
+                    b.Property<string>("ErrorCode").HasMaxLength(80).HasColumnType("character varying(80)");
+                    b.HasKey("Id");
+                    b.HasIndex("OutletId");
+                    b.HasIndex("TenantId", "EventId", "Recipient", "Template").IsUnique();
+                    b.HasIndex("TenantId", "State", "NextAttemptAt");
+                    b.ToTable("notification_outbox", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_notification_outbox_state", "\"State\" IN ('queued','sending','retry','accepted','unknown','failed','delivered')");
+                            t.HasCheckConstraint("CK_notification_outbox_attempts", "\"Attempts\" >= 0");
+                        });
+                });
+
             modelBuilder.Entity("NeverfadePos.Api.Entities.StockHistory", b =>
                 {
                     b.Property<Guid>("Id")
@@ -3795,6 +3825,12 @@ namespace NeverfadePos.Api.Migrations
                     b.HasOne("NeverfadePos.Api.Entities.RegisterShift", null).WithMany().HasForeignKey("RegisterShiftId").OnDelete(DeleteBehavior.Restrict).IsRequired();
                     b.HasOne("NeverfadePos.Api.Entities.Transaction", null).WithMany().HasForeignKey("TransactionId").OnDelete(DeleteBehavior.Restrict);
                     b.HasOne("NeverfadePos.Api.Entities.RetailReturn", null).WithMany().HasForeignKey("RetailReturnId").OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("NeverfadePos.Api.Entities.NotificationOutbox", b =>
+                {
+                    b.HasOne("NeverfadePos.Api.Entities.Tenant", null).WithMany().HasForeignKey("TenantId").OnDelete(DeleteBehavior.Restrict).IsRequired();
+                    b.HasOne("NeverfadePos.Api.Entities.Outlet", null).WithMany().HasForeignKey("OutletId").OnDelete(DeleteBehavior.Restrict).IsRequired();
                 });
 
             modelBuilder.Entity("NeverfadePos.Api.Entities.StockHistory", b =>

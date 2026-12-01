@@ -10,6 +10,7 @@ public sealed class SendWhatsAppReceiptRequest
     [Required]
     [MaxLength(50)]
     public string Phone { get; set; } = string.Empty;
+    public bool Consent { get; set; }
 }
 
 [ApiController]
@@ -37,6 +38,6 @@ public sealed class TransactionReceiptController(
         return Ok(await whatsAppReceiptService.SendReceiptAsync(
             transactionId,
             request.Phone,
-            cancellationToken));
+            cancellationToken, request.Consent));
     }
 }

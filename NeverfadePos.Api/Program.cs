@@ -231,6 +231,10 @@ builder.Services.AddScoped<NeverfadePos.Api.Services.Sales.ISaleQuoteService, Ne
 builder.Services.AddScoped<NeverfadePos.Api.Services.Sales.IQuoteCashSaleService, NeverfadePos.Api.Services.Sales.QuoteCashSaleService>();
 builder.Services.AddScoped<IWhatsAppSenderResolver, WhatsAppSenderResolver>();
 builder.Services.AddScoped<IWhatsAppReceiptService, WhatsAppReceiptService>();
+builder.Services.AddHttpClient<GowaClient>(client => client.Timeout = TimeSpan.FromSeconds(15))
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+if (builder.Configuration.GetValue<bool>("Gowa:WorkerEnabled"))
+    builder.Services.AddHostedService<NotificationOutboxWorker>();
 builder.Services.AddScoped<IPaymentService, PaymentService>();
 builder.Services.AddScoped<ISandboxQrisQaService, SandboxQrisQaService>();
 builder.Services.AddScoped<ITenantFinanceService, TenantFinanceService>();
