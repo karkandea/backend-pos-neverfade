@@ -54,7 +54,12 @@ public sealed class RetailPriceOverridePolicyService(AppDbContext db, CurrentUse
         var policy = await GetAsync(ct);
         if (!policy.Enabled || !policy.CanOverride)
             throw new TenantApiException(403, "PRICE_OVERRIDE_NOT_ALLOWED", "Akun ini tidak memiliki delegasi untuk mengubah harga.");
-        if (reference <= 0m || adjusted <= 0m)
+        ValidateValues(reference, adjusted, reason, note);
+    }
+
+    public static void ValidateValues(decimal reference, decimal adjusted, string reason, string? note)
+    {
+        if (reference <= 0m || adjusted <= 0m || decimal.Round(adjusted, 2, MidpointRounding.AwayFromZero) != adjusted)
             throw Invalid("PRICE_ADJUSTMENT_AMOUNT_INVALID", "Harga acuan dan harga khusus harus lebih dari nol.");
         if (string.IsNullOrWhiteSpace(reason) || reason.Trim().Length > 200)
             throw Invalid("PRICE_ADJUSTMENT_REASON_REQUIRED", "Alasan perubahan harga wajib diisi (maksimal 200 karakter).");
