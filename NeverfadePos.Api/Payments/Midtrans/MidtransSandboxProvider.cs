@@ -15,6 +15,7 @@ public sealed class MidtransSandboxOptions
 {
     public string ServerKey { get; set; } = "";
     public string NotificationSigningKey { get; set; } = "";
+    public string PreviousNotificationSigningKey { get; set; } = "";
     public string MerchantId { get; set; } = "";
 }
 
@@ -131,15 +132,25 @@ public sealed class MidtransSandboxProvider(HttpClient client, IOptions<Midtrans
             !notification.StatusCode.All(char.IsAsciiDigit) || notification.GrossAmount is not { Length: > 0 and <= 32 } ||
             notification.SignatureKey is not { Length: 128 }) return false;
         // Midtrans now issues a dedicated Signature Secret Key for notifications.
-        // Never fall back to the API Server Key for signature verification.
-        var signingKey = options.Value.NotificationSigningKey;
-        if (string.IsNullOrWhiteSpace(signingKey)) return false;
+        // During rotation, accept the current key and the previous key to handle retries
+        // of notifications originally signed before the rotation. Never use the API Server Key.
         try
         {
             var supplied = Convert.FromHexString(notification.SignatureKey);
-            var expected = SHA512.HashData(Encoding.UTF8.GetBytes(
-                notification.OrderId + notification.StatusCode + notification.GrossAmount + signingKey));
-            return CryptographicOperations.FixedTimeEquals(supplied, expected);
+            var signingKeys = new[]
+            {
+                options.Value.NotificationSigningKey,
+                options.Value.PreviousNotificationSigningKey
+            };
+            var valid = false;
+            foreach (var signingKey in signingKeys)
+            {
+                if (string.IsNullOrWhiteSpace(signingKey)) continue;
+                var expected = SHA512.HashData(Encoding.UTF8.GetBytes(
+                    notification.OrderId + notification.StatusCode + notification.GrossAmount + signingKey));
+                valid |= CryptographicOperations.FixedTimeEquals(supplied, expected);
+            }
+            return valid;
         }
         catch (FormatException) { return false; }
     }
