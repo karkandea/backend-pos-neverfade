@@ -44,7 +44,8 @@ public sealed class MidtransSandboxProviderTests
             var details = body.RootElement.GetProperty("transaction_details");
             Assert.Equal(Order, details.GetProperty("order_id").GetString());
             Assert.Equal(75000m, details.GetProperty("gross_amount").GetDecimal());
-            Assert.Equal("qris", Assert.Single(body.RootElement.GetProperty("enabled_payments").EnumerateArray()).GetString());
+            Assert.Equal("other_qris", Assert.Single(body.RootElement.GetProperty("enabled_payments").EnumerateArray()).GetString());
+            Assert.Equal(10, body.RootElement.GetProperty("page_expiry").GetProperty("duration").GetInt32());
             return await Reply("""{"token":"fixture-token","redirect_url":"https://app.sandbox.midtrans.com/snap/v3/redirection/fixture-token"}""", HttpStatusCode.Created);
         });
         var session = await provider.CreateAsync(Order, 75000);
