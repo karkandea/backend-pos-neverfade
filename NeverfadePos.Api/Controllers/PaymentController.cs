@@ -175,6 +175,7 @@ public sealed class PaymentController(
         var query = db.Payments
             .Include(x => x.Transaction)
             .Where(x => x.Transaction != null && x.Transaction.OutletId == outletId &&
+                x.Provider == PaymentConstants.Provider &&
                 x.Status == PaymentConstants.StatusPending &&
                 !string.IsNullOrEmpty(x.ProviderPaymentRequestId));
 
@@ -250,6 +251,7 @@ public sealed class PaymentController(
             await TenantStockLock.AcquireAsync(db, payment.TenantId, cancellationToken);
             var fresh = await db.Payments.Include(x => x.Transaction)
                 .SingleOrDefaultAsync(x => x.Id == payment.Id &&
+                    x.Provider == PaymentConstants.Provider &&
                     x.Status == PaymentConstants.StatusPending &&
                     x.ProviderPaymentRequestId == payment.ProviderPaymentRequestId &&
                     x.Transaction != null && x.Transaction.OutletId == outletId,
