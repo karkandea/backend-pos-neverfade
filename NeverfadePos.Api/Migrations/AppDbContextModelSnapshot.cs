@@ -2192,6 +2192,57 @@ namespace NeverfadePos.Api.Migrations
                         });
                 });
 
+            modelBuilder.Entity("NeverfadePos.Api.Entities.StockTransfer", b =>
+                {
+                    b.Property<Guid>("Id").ValueGeneratedOnAdd().HasColumnType("uuid");
+                    b.Property<DateTime>("CreatedAt").HasColumnType("timestamp with time zone");
+                    b.Property<Guid>("TenantId").HasColumnType("uuid");
+                    b.Property<Guid>("RequestId").HasColumnType("uuid");
+                    b.Property<Guid>("SourceOutletId").HasColumnType("uuid");
+                    b.Property<Guid>("DestinationOutletId").HasColumnType("uuid");
+                    b.Property<Guid>("SentByUserId").HasColumnType("uuid");
+                    b.Property<Guid?>("ReceivedByUserId").HasColumnType("uuid");
+                    b.Property<DateTime?>("ReceivedAt").HasColumnType("timestamp with time zone");
+                    b.Property<string>("Status").IsRequired().HasMaxLength(32).HasColumnType("character varying(32)");
+                    b.Property<string>("Reason").IsRequired().HasMaxLength(200).HasColumnType("character varying(200)");
+                    b.Property<string>("DiscrepancyReason").HasMaxLength(200).HasColumnType("character varying(200)");
+                    b.HasKey("Id");
+                    b.HasIndex("SourceOutletId");
+                    b.HasIndex("DestinationOutletId");
+                    b.HasIndex("TenantId", "RequestId").IsUnique();
+                    b.HasIndex("TenantId", "SourceOutletId", "CreatedAt");
+                    b.HasIndex("TenantId", "DestinationOutletId", "CreatedAt");
+                    b.ToTable("stock_transfers", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_stock_transfers_outlets", "\"SourceOutletId\" <> \"DestinationOutletId\"");
+                            t.HasCheckConstraint("CK_stock_transfers_status", "\"Status\" IN ('in_transit','received','received_with_discrepancy')");
+                        });
+                });
+
+            modelBuilder.Entity("NeverfadePos.Api.Entities.StockTransferLine", b =>
+                {
+                    b.Property<Guid>("Id").ValueGeneratedOnAdd().HasColumnType("uuid");
+                    b.Property<DateTime>("CreatedAt").HasColumnType("timestamp with time zone");
+                    b.Property<Guid>("TenantId").HasColumnType("uuid");
+                    b.Property<Guid>("StockTransferId").HasColumnType("uuid");
+                    b.Property<Guid>("ProductId").HasColumnType("uuid");
+                    b.Property<Guid?>("ProductVariantId").HasColumnType("uuid");
+                    b.Property<string>("Sku").IsRequired().HasMaxLength(100).HasColumnType("character varying(100)");
+                    b.Property<string>("Label").IsRequired().HasMaxLength(200).HasColumnType("character varying(200)");
+                    b.Property<int>("SentQuantity").HasColumnType("integer");
+                    b.Property<int?>("ReceivedQuantity").HasColumnType("integer");
+                    b.HasKey("Id");
+                    b.HasIndex("TenantId");
+                    b.HasIndex("ProductId");
+                    b.HasIndex("ProductVariantId");
+                    b.HasIndex("StockTransferId", "ProductId").IsUnique().HasFilter("\"ProductVariantId\" IS NULL");
+                    b.HasIndex("StockTransferId", "ProductId", "ProductVariantId").IsUnique().HasFilter("\"ProductVariantId\" IS NOT NULL");
+                    b.ToTable("stock_transfer_lines", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_stock_transfer_lines_qty", "\"SentQuantity\" > 0 AND (\"ReceivedQuantity\" IS NULL OR (\"ReceivedQuantity\" >= 0 AND \"ReceivedQuantity\" <= \"SentQuantity\"))");
+                        });
+                });
+
             modelBuilder.Entity("NeverfadePos.Api.Entities.StockHistory", b =>
                 {
                     b.Property<Guid>("Id")
@@ -3665,6 +3716,21 @@ namespace NeverfadePos.Api.Migrations
                     b.Navigation("ProductVariant");
                 });
 
+            modelBuilder.Entity("NeverfadePos.Api.Entities.StockTransfer", b =>
+                {
+                    b.HasOne("NeverfadePos.Api.Entities.Tenant", null).WithMany().HasForeignKey("TenantId").OnDelete(DeleteBehavior.Restrict).IsRequired();
+                    b.HasOne("NeverfadePos.Api.Entities.Outlet", null).WithMany().HasForeignKey("SourceOutletId").OnDelete(DeleteBehavior.Restrict).IsRequired();
+                    b.HasOne("NeverfadePos.Api.Entities.Outlet", null).WithMany().HasForeignKey("DestinationOutletId").OnDelete(DeleteBehavior.Restrict).IsRequired();
+                });
+
+            modelBuilder.Entity("NeverfadePos.Api.Entities.StockTransferLine", b =>
+                {
+                    b.HasOne("NeverfadePos.Api.Entities.Tenant", null).WithMany().HasForeignKey("TenantId").OnDelete(DeleteBehavior.Restrict).IsRequired();
+                    b.HasOne("NeverfadePos.Api.Entities.StockTransfer", null).WithMany("Lines").HasForeignKey("StockTransferId").OnDelete(DeleteBehavior.Restrict).IsRequired();
+                    b.HasOne("NeverfadePos.Api.Entities.Product", null).WithMany().HasForeignKey("ProductId").OnDelete(DeleteBehavior.Restrict).IsRequired();
+                    b.HasOne("NeverfadePos.Api.Entities.ProductVariant", null).WithMany().HasForeignKey("ProductVariantId").OnDelete(DeleteBehavior.Restrict);
+                });
+
             modelBuilder.Entity("NeverfadePos.Api.Entities.StockHistory", b =>
                 {
                     b.HasOne("NeverfadePos.Api.Entities.Product", "Product")
@@ -4062,6 +4128,10 @@ namespace NeverfadePos.Api.Migrations
             modelBuilder.Entity("NeverfadePos.Api.Entities.WithdrawalRequest", b =>
                 {
                     b.Navigation("LedgerEntry");
+                });
+            modelBuilder.Entity("NeverfadePos.Api.Entities.StockTransfer", b =>
+                {
+                    b.Navigation("Lines");
                 });
 #pragma warning restore 612, 618
         }
