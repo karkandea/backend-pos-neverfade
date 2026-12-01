@@ -172,12 +172,12 @@ public sealed class TransactionService(
         }
 
         var resolvedItems = new List<ResolvedTransactionItem>();
-        var lineKeys = new HashSet<string>(StringComparer.Ordinal);
+        var lineKeys = new HashSet<Guid>();
 
         foreach (var item in request.Items)
         {
             var lineKey = item.LineKey ?? Guid.NewGuid().ToString("N");
-            if (lineKey.Length > 64 || !Guid.TryParse(lineKey, out _) || !lineKeys.Add(lineKey))
+            if (lineKey.Length > 64 || !Guid.TryParse(lineKey, out var parsedLineKey) || !lineKeys.Add(parsedLineKey))
                 throw new InvalidOperationException("Line key transaksi tidak valid atau duplikat.");
             var resolved = await retailSaleResolver.ResolveAsync(
                 item.Id,
