@@ -102,8 +102,12 @@ public sealed partial class AdvancedRetailApiTests
         await AssertStockAsync(factory, priced.Product.Id, priced.Variant.Id, 10, 10);
     }
 
-    [Fact]
-    public async Task Quote_RejectsDuplicateLineKeys()
+    [Theory]
+    [InlineData("N")]
+    [InlineData("D")]
+    [InlineData("B")]
+    [InlineData("UPPER")]
+    public async Task Quote_RejectsDuplicateLineKeys(string duplicateFormat)
     {
         await using var factory = new AdvancedRetailFactory();
         await EnableFashionRetailAsync(factory);
@@ -111,14 +115,16 @@ public sealed partial class AdvancedRetailApiTests
         var priced = await CreatePricedVariantAsync(owner, "S2-QUOTE-DUP-LINEKEY");
         var outlet = Assert.Single((await owner.GetFromJsonAsync<List<OutletDto>>("/api/outlets"))!);
         owner.DefaultRequestHeaders.Add("X-Outlet-Id", outlet.Id.ToString());
-        var duplicate = Guid.NewGuid().ToString("N");
+        var identity = Guid.NewGuid();
+        var duplicate = identity.ToString("N");
+        var alias = duplicateFormat == "UPPER" ? duplicate.ToUpperInvariant() : identity.ToString(duplicateFormat);
         var response = await owner.PostAsJsonAsync("/api/v2/sales/quotes", new
         {
             outletId = outlet.Id,
             lines = new[]
             {
                 new { productId = priced.Product.Id, variantId = priced.Variant.Id, lineKey = duplicate, quantity = 1m },
-                new { productId = priced.Product.Id, variantId = priced.Variant.Id, lineKey = duplicate, quantity = 1m }
+                new { productId = priced.Product.Id, variantId = priced.Variant.Id, lineKey = alias, quantity = 1m }
             }
         });
         Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
