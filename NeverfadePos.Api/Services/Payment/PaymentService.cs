@@ -14,6 +14,7 @@ using NeverfadePos.Api.Services.Retail;
 using NeverfadePos.Api.Services.Outlet;
 using NeverfadePos.Api.Services.Sales;
 using NeverfadePos.Api.Services.Stock;
+using NeverfadePos.Api.Services.WhatsApp;
 
 namespace NeverfadePos.Api.Services.Payment;
 
@@ -27,7 +28,7 @@ internal sealed class PaymentService(
     IOutletExecutionScope outletExecutionScope,
     IStockBalanceService stockBalances,
     IXenditPaymentProvider xendit,
-    IOptions<XenditOptions> xenditOptions)
+    IOptions<XenditOptions> xenditOptions, IConfiguration configuration)
     : IPaymentService
 {
     public PaymentCapabilitiesDto GetCapabilities()
@@ -595,6 +596,12 @@ internal sealed class PaymentService(
         transaction.Dibayar = transaction.Total;
         transaction.Kembalian = 0m;
         transaction.FinalizedAt = paidAt;
+        if (transaction.OutletId is Guid paidOutlet)
+            await NotificationConsent.StageAsync(db, configuration, transaction.TenantId, paidOutlet,
+                transaction.CustomerId, transaction.Id, NotificationConsent.Receipt,
+                $"Pembayaran berhasil. No. transaksi: {transaction.NoTrx}. Total: Rp{transaction.Total:N0}. Terima kasih.",
+                cancellationToken);
+
 
         payment.Status = PaymentConstants.StatusPaid;
         payment.FailureCode = null;

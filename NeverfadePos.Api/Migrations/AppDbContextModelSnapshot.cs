@@ -2303,6 +2303,7 @@ namespace NeverfadePos.Api.Migrations
                     b.Property<Guid>("OutletId").HasColumnType("uuid");
                     b.Property<Guid>("EventId").HasColumnType("uuid");
                     b.Property<Guid>("ConsentActorId").HasColumnType("uuid");
+                    b.Property<Guid?>("ConsentRecordId").HasColumnType("uuid");
                     b.Property<DateTime>("ConsentedAt").HasColumnType("timestamp with time zone");
                     b.Property<string>("Template").IsRequired().HasMaxLength(50).HasColumnType("character varying(50)");
                     b.Property<string>("Recipient").IsRequired().HasMaxLength(32).HasColumnType("character varying(32)");

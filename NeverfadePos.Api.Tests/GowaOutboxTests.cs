@@ -62,15 +62,15 @@ public sealed class GowaOutboxTests
             Assert.Equal("Basic", request.Headers.Authorization?.Scheme);
             if (request.Method == HttpMethod.Get)
             {
-                Assert.Equal("/app/status", request.RequestUri!.AbsolutePath);
+                Assert.Equal("/devices/device-fixture/status", request.RequestUri!.AbsolutePath);
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new
                 {
-                    code = "SUCCESS", results = new { device_id = "device-fixture", is_connected = true, is_logged_in = true }
+                    code = "SUCCESS", results = new { is_connected = true, is_logged_in = true }
                 }) };
             }
             Assert.Equal("/send/message", request.RequestUri!.AbsolutePath);
             var body = await request.Content!.ReadFromJsonAsync<System.Text.Json.JsonElement>(cancellationToken: ct);
-            Assert.Equal("628123456789@s.whatsapp.net", body.GetProperty("phone").GetString());
+            Assert.Equal("628123456789", body.GetProperty("phone").GetString());
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new
             {
                 code = "SUCCESS", results = new { message_id = MissingId ? null : "message-fixture" }

@@ -28,12 +28,12 @@ public sealed class GowaClient(HttpClient http, IConfiguration config)
     public async Task<bool> ConnectedAsync(string device, CancellationToken ct)
     {
         if (!Configured) return false;
-        using var request = Request(HttpMethod.Get, "app/status", device);
+        using var request = Request(HttpMethod.Get, $"devices/{Uri.EscapeDataString(device)}/status", device);
         using var response = await http.SendAsync(request, ct);
         if (!response.IsSuccessStatusCode) return false;
         using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
         return json.RootElement.TryGetProperty("results", out var r) &&
-            r.TryGetProperty("device_id", out var id) && id.GetString() == device &&
+            (!r.TryGetProperty("device_id", out var id) || id.ValueKind == JsonValueKind.String && id.GetString() == device) &&
             r.TryGetProperty("is_connected", out var connected) && connected.ValueKind == JsonValueKind.True &&
             r.TryGetProperty("is_logged_in", out var logged) && logged.ValueKind == JsonValueKind.True;
     }
@@ -42,12 +42,12 @@ public sealed class GowaClient(HttpClient http, IConfiguration config)
     public async Task<string?> SendAsync(string device, string phone, string message, CancellationToken ct)
     {
         using var request = Request(HttpMethod.Post, "send/message", device);
-        request.Content = JsonContent.Create(new { phone = phone + "@s.whatsapp.net", message });
+        request.Content = JsonContent.Create(new { phone, message });
         using var response = await http.SendAsync(request, ct);
         if (!response.IsSuccessStatusCode) return null;
         using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
         var root = json.RootElement;
-        if (!root.TryGetProperty("code", out var code) || code.GetString() != "SUCCESS" ||
+        if ((root.TryGetProperty("code", out var code) && (code.ValueKind != JsonValueKind.String || code.GetString() != "SUCCESS")) ||
             !root.TryGetProperty("results", out var result) ||
             !result.TryGetProperty("message_id", out var id) || id.ValueKind != JsonValueKind.String)
             return null;

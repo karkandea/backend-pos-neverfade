@@ -8,6 +8,7 @@ using NeverfadePos.Api.Services.Retail;
 using NeverfadePos.Api.Services.Sales;
 using NeverfadePos.Api.Services.Stock;
 using NeverfadePos.Api.Services.Outlet;
+using NeverfadePos.Api.Services.WhatsApp;
 
 namespace NeverfadePos.Api.Services.Transaction;
 
@@ -365,6 +366,11 @@ public sealed class TransactionService(
             };
 
         db.Transactions.Add(entity);
+        await NotificationConsent.StageAsync(db, configuration, entity.TenantId, activeOutlet,
+            entity.CustomerId, entity.Id, NotificationConsent.Receipt,
+            $"Pembayaran berhasil. No. transaksi: {entity.NoTrx}. Total: Rp{entity.Total:N0}. Terima kasih.",
+            cancellationToken);
+
         if (shift is not null && entity.Total > 0m)
         {
             db.CashMovements.Add(new CashMovement

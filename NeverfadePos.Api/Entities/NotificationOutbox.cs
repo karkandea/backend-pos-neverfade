@@ -7,6 +7,7 @@ public sealed class NotificationOutbox : BaseEntity
     public Guid OutletId { get; set; }
     public Guid EventId { get; set; }
     public Guid ConsentActorId { get; set; }
+    public Guid? ConsentRecordId { get; set; }
     public DateTime ConsentedAt { get; set; }
     public string Template { get; set; } = "receipt_v1";
     public string Recipient { get; set; } = "";

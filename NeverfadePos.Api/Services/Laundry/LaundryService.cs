@@ -6,13 +6,15 @@ using NeverfadePos.Api.Data;
 using NeverfadePos.Api.DTOs.Laundry;
 using NeverfadePos.Api.Entities;
 using NeverfadePos.Api.Services.Outlet;
+using NeverfadePos.Api.Services.WhatsApp;
+using NeverfadePos.Api.Services.Sales;
 
 namespace NeverfadePos.Api.Services.Laundry;
 
 public sealed class LaundryService(
     AppDbContext db,
     CurrentUser currentUser,
-    IOutletExecutionContext outletContext)
+    IOutletExecutionContext outletContext, IConfiguration configuration)
     : ILaundryService
 {
     public async Task<IReadOnlyList<LaundryWorkOrderDto>> GetAllAsync(
@@ -214,6 +216,9 @@ public sealed class LaundryService(
         CancellationToken cancellationToken = default)
     {
         var (tenantId, userId) = RequireWorkUser();
+        await using var tx = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        await TenantStockLock.AcquireAsync(db, tenantId, cancellationToken);
+
         var order = await LoadAsync(
             id,
             tracking: true,
@@ -309,7 +314,12 @@ public sealed class LaundryService(
             })
         });
 
+        if (next == LaundryConstants.StatusReady)
+            await NotificationConsent.StageAsync(db, configuration, tenantId, order.OutletId, order.CustomerId,
+                order.Id, NotificationConsent.Laundry,
+                $"Pesanan laundry {order.OrderNumber} siap diambil. Terima kasih.", cancellationToken);
         await db.SaveChangesAsync(cancellationToken);
+        if (tx is not null) await tx.CommitAsync(cancellationToken);
 
         return await GetByIdAsync(
             order.Id,

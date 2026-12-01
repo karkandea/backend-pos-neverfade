@@ -60,10 +60,18 @@ public sealed class NotificationOutboxWorker(IServiceScopeFactory scopes, IConfi
                 {
                     var active = await db.Outlets.AsNoTracking().AnyAsync(x => x.Id == row.OutletId && x.Active, ct);
                     var device = GowaRoute.Device(config, tenantId, row.OutletId);
-                    if (!active || device != row.DeviceId || !client.Configured)
+                    if (row.CreatedAt < DateTime.UtcNow.AddDays(-2))
+                    {
+                        row.State = "failed"; row.ErrorCode = "MESSAGE_EXPIRED";
+                    }
+                    else if (!active || device != row.DeviceId || !client.Configured)
                         BeforeSendFailure(row, "ROUTE_UNAVAILABLE");
                     else if (!await client.ConnectedAsync(device!, ct))
                         BeforeSendFailure(row, "DEVICE_OFFLINE");
+                    else if (!await NotificationConsent.StillAllowedAsync(db, row, ct))
+                    {
+                        row.State = "failed"; row.ErrorCode = "CONSENT_REVOKED_OR_EVENT_STALE";
+                    }
                     else
                     {
                         dispatchStarted = true;
@@ -79,8 +87,24 @@ public sealed class NotificationOutboxWorker(IServiceScopeFactory scopes, IConfi
                     if (dispatchStarted) { row.State = "unknown"; row.ErrorCode = "SUBMIT_UNCONFIRMED"; }
                     else BeforeSendFailure(row, "PREFLIGHT_FAILED");
                 }
-                row.UpdatedAt = DateTime.UtcNow;
-                await db.SaveChangesAsync(ct);
+                var outcome = (row.State, row.ErrorCode, row.ProviderMessageId, row.NextAttemptAt, row.Attempts);
+                await using (var finalTx = await db.Database.BeginTransactionAsync(ct))
+                {
+                    await TenantStockLock.AcquireAsync(db, tenantId, ct);
+                    await db.Entry(row).ReloadAsync(ct);
+                    if (row.Attempts == outcome.Attempts && (row.State == "sending" ||
+                        row.State == "unknown" && outcome.State == "accepted"))
+                    {
+                        row.State = outcome.State; row.ErrorCode = outcome.ErrorCode;
+                        row.ProviderMessageId = outcome.ProviderMessageId; row.NextAttemptAt = outcome.NextAttemptAt;
+                        if (row.State == "accepted" && await GowaAcknowledgement.HasEvidenceAsync(db, row, ct))
+                            row.State = "delivered";
+                        // A recovered expired claim is never retried on an ambiguous outcome.
+                        row.UpdatedAt = DateTime.UtcNow;
+                        await db.SaveChangesAsync(ct);
+                    }
+                    await finalTx.CommitAsync(ct);
+                }
             }
         }
     }

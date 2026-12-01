@@ -29,6 +29,23 @@ public sealed class WhatsAppOutboxController(AppDbContext db, CurrentUser actor,
             providerAccepted = x.ProviderMessageId != null }));
     }
 
+    [HttpPost("{id:guid}/cancel")]
+    public async Task<IActionResult> Cancel(Guid id, CancellationToken ct)
+    {
+        var tenantId = actor.TenantId ?? throw new UnauthorizedAccessException();
+        await using var tx = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync(ct) : null;
+        await TenantStockLock.AcquireAsync(db, tenantId, ct);
+        var row = await db.NotificationOutbox.SingleOrDefaultAsync(x => x.Id == id && x.OutletId == outlet.OutletId, ct)
+            ?? throw new TenantApiException(404, "OUTBOX_NOT_FOUND", "Pesan tidak ditemukan di outlet ini.");
+        if (row.State == "failed" && row.ErrorCode == "CANCELLED_BY_ADMIN") return Ok(new { row.Id, row.State });
+        if (row.State is not ("queued" or "retry") || row.ProviderMessageId != null)
+            throw new TenantApiException(409, "OUTBOX_CANCEL_UNSAFE", "Pesan sudah diproses atau tidak dapat dibatalkan.");
+        row.State = "failed"; row.ErrorCode = "CANCELLED_BY_ADMIN"; row.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync(ct);
+        if (tx is not null) await tx.CommitAsync(ct);
+        return Ok(new { row.Id, row.State });
+    }
+
     [HttpPost("{id:guid}/retry")]
     public async Task<IActionResult> Retry(Guid id, CancellationToken ct)
     {
@@ -38,7 +55,7 @@ public sealed class WhatsAppOutboxController(AppDbContext db, CurrentUser actor,
         var row = await db.NotificationOutbox.SingleOrDefaultAsync(x => x.Id == id && x.OutletId == outlet.OutletId, ct)
             ?? throw new TenantApiException(404, "OUTBOX_NOT_FOUND", "Pesan tidak ditemukan di outlet ini.");
         if (row.State != "failed" || row.ErrorCode is not ("DEVICE_OFFLINE" or "PREFLIGHT_FAILED" or "ROUTE_UNAVAILABLE") ||
-            row.ProviderMessageId != null || row.Attempts >= 10 ||
+            row.ProviderMessageId != null || row.Attempts >= 10 || row.CreatedAt < DateTime.UtcNow.AddDays(-2) ||
             row.DeviceId != GowaRoute.Device(config, tenantId, row.OutletId))
             throw new TenantApiException(409, "OUTBOX_RETRY_UNSAFE", "Pesan belum aman untuk dikirim ulang; rekonsiliasi manual diperlukan.");
         row.State = "queued"; row.NextAttemptAt = DateTime.UtcNow; row.UpdatedAt = DateTime.UtcNow;
