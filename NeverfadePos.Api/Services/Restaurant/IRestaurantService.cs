@@ -58,7 +58,7 @@ public interface IRestaurantService
         CancellationToken cancellationToken = default);
 
     Task<IReadOnlyList<KitchenQueueOrderDto>> GetKitchenQueueAsync(
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default, string? station = null);
 
     Task<RestaurantOrderItemDto> UpdateKitchenStatusAsync(
         Guid itemId,

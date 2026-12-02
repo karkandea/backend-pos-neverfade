@@ -33,6 +33,57 @@ public sealed class RestaurantFnbTests
     }
 
     [Fact]
+    public async Task S5_KitchenStations_RouteImmutableLines_AndNumberIncrementalDispatch()
+    {
+        await using var factory = new RestaurantApiFactory();
+        await EnableFoodBeverageAsync(factory);
+        var food = await SeedProductAsync(factory, "S5-FOOD", "Food fixture", 20000m);
+        var drink = await SeedProductAsync(factory, "S5-DRINK", "Drink fixture", 10000m);
+        using var owner = await CreateTenantClientAsync(factory, "owner", "owner123");
+        using var cashier = await CreateTenantClientAsync(factory, "kasir", "kasir123");
+        var stationPath = $"/api/restaurant/stations/{drink.Id}";
+        var route = new { expectedStation = "kitchen", station = "bar" };
+        Assert.Equal(HttpStatusCode.Forbidden, (await cashier.PutAsJsonAsync(stationPath, route)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await owner.PutAsJsonAsync(stationPath, route)).StatusCode);
+        var opened = await cashier.PostAsJsonAsync("/api/restaurant/orders",
+            new { orderType = "takeaway", requestId = Guid.NewGuid() });
+        Assert.Equal(HttpStatusCode.OK, opened.StatusCode);
+        var order = (await opened.Content.ReadFromJsonAsync<RestaurantOrderDto>())!;
+        var root = $"/api/restaurant/orders/{order.Id}";
+        Assert.Equal(HttpStatusCode.OK, (await cashier.PostAsJsonAsync(root + "/items",
+            new { productId = food.Id, qty = 1 })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await cashier.PostAsJsonAsync(root + "/items",
+            new { productId = drink.Id, qty = 1 })).StatusCode);
+        var firstSend = await cashier.PostAsync(root + "/send-to-kitchen", null);
+        Assert.Equal(HttpStatusCode.OK, firstSend.StatusCode);
+        var first = (await firstSend.Content.ReadFromJsonAsync<RestaurantOrderDto>())!;
+        Assert.All(first.Items, item => Assert.Equal(1, item.DispatchRevision));
+        var barItem = Assert.Single(first.Items.Where(x => x.KitchenStation == "bar"));
+        var retry = await cashier.PostAsync(root + "/send-to-kitchen", null);
+        Assert.Equal(HttpStatusCode.OK, retry.StatusCode);
+        Assert.All((await retry.Content.ReadFromJsonAsync<RestaurantOrderDto>())!.Items,
+            item => Assert.Equal(1, item.DispatchRevision));
+        Assert.Equal(HttpStatusCode.OK, (await owner.PutAsJsonAsync(stationPath,
+            new { expectedStation = "bar", station = "kitchen" })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await cashier.PostAsJsonAsync(root + "/items",
+            new { productId = drink.Id, qty = 1 })).StatusCode);
+        var secondSend = await cashier.PostAsync(root + "/send-to-kitchen", null);
+        Assert.Equal(HttpStatusCode.OK, secondSend.StatusCode);
+        var second = (await secondSend.Content.ReadFromJsonAsync<RestaurantOrderDto>())!;
+        var secondBatch = Assert.Single(second.Items.Where(x => x.DispatchRevision == 2));
+        Assert.Equal("kitchen", secondBatch.KitchenStation);
+        Assert.Equal("bar", second.Items.Single(x => x.Id == barItem.Id).KitchenStation);
+        var barQueue = Assert.Single((await cashier.GetFromJsonAsync<List<KitchenQueueOrderDto>>(
+            "/api/restaurant/kitchen?station=bar"))!);
+        Assert.Equal(barItem.Id, Assert.Single(barQueue.Items).Id);
+        var kitchenQueue = Assert.Single((await cashier.GetFromJsonAsync<List<KitchenQueueOrderDto>>(
+            "/api/restaurant/kitchen?station=kitchen"))!);
+        Assert.Equal(2, kitchenQueue.Items.Count);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity,
+            (await cashier.GetAsync("/api/restaurant/kitchen?station=unknown")).StatusCode);
+    }
+
+    [Fact]
     public async Task S5_ModifierSnapshot_AndOrderBoundCashReplay()
     {
         await using var factory = new RestaurantApiFactory();

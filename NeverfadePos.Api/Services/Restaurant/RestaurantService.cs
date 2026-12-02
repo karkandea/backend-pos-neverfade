@@ -288,6 +288,7 @@ public sealed class RestaurantService(
 
         var modifiers = RestaurantModifiers.Select(product.RestaurantModifiersJson, request.ModifierOptionIds, request.ModifierCatalogVersion);
         var snapshot = modifiers.Count == 0 ? null : JsonSerializer.Serialize(modifiers);
+        var station = product.RestaurantStation ?? "kitchen";
         var price = Money(product.HargaJual + modifiers.Sum(x => x.Price));
         var note = CleanNote(request.Note);
         if (modifiers.Count > 0 && (note.Length + modifiers.Sum(x => x.Group.Length + x.Label.Length + 5)) > 470)
@@ -300,7 +301,7 @@ public sealed class RestaurantService(
                     x.ProductId == product.Id &&
                     x.KitchenStatus == RestaurantConstants.KitchenDraft &&
                     (x.Note ?? string.Empty) == note && x.HargaJual == price &&
-                    x.ModifiersJson == snapshot,
+                    x.ModifiersJson == snapshot && (x.KitchenStation ?? "kitchen") == station,
                 cancellationToken);
 
         if (draft is not null)
@@ -327,6 +328,7 @@ public sealed class RestaurantService(
                 Nama = product.Nama,
                 HargaJual = price,
                 ModifiersJson = snapshot,
+                KitchenStation = station,
                 Qty = request.Qty,
                 Note = note,
                 KitchenStatus = RestaurantConstants.KitchenDraft,
@@ -441,8 +443,12 @@ public sealed class RestaurantService(
         EnsureVersion(order, expectedVersion);
         var now = DateTime.UtcNow;
 
+        // Sent lines are retained, so the highest recorded revision never regresses.
+        var revision = checked(order.Items.Max(x => x.DispatchRevision ?? 0) + 1);
         foreach (var item in draftItems)
         {
+            item.KitchenStation ??= "kitchen";
+            item.DispatchRevision = revision;
             item.KitchenStatus = RestaurantConstants.KitchenQueued;
             item.QueuedAt = now;
             item.UpdatedAt = now;
@@ -636,9 +642,11 @@ public sealed class RestaurantService(
     }
 
     public async Task<IReadOnlyList<KitchenQueueOrderDto>> GetKitchenQueueAsync(
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, string? station = null)
     {
         RequireKitchenUser();
+        if (station is not (null or "kitchen" or "bar"))
+            throw new TenantApiException(422, "RESTAURANT_STATION_INVALID", "Station tidak valid.");
 
         var orders = await db.RestaurantOrders
             .AsNoTracking()
@@ -668,7 +676,8 @@ public sealed class RestaurantService(
                 OrderType = order.TableId.HasValue ? "dine_in" : "takeaway",
                 OpenedAt = order.CreatedAt,
                 Items = order.Items
-                    .Where(item => visible.Contains(item.KitchenStatus))
+                    .Where(item => visible.Contains(item.KitchenStatus) &&
+                        (station == null || (item.KitchenStation ?? "kitchen") == station))
                     .OrderBy(item => item.QueuedAt ?? item.CreatedAt)
                     .Select(MapItem)
                     .ToList()
@@ -920,6 +929,8 @@ public sealed class RestaurantService(
             Subtotal = Money(item.HargaJual * item.Qty),
             Note = item.Note ?? string.Empty,
             Modifiers = RestaurantModifiers.Snapshot(item.ModifiersJson),
+            KitchenStation = item.KitchenStation ?? "kitchen",
+            DispatchRevision = item.DispatchRevision,
             KitchenStatus = item.KitchenStatus,
             CreatedAt = item.CreatedAt,
             QueuedAt = item.QueuedAt,

@@ -27,6 +27,7 @@ public class ProductConfiguration : IEntityTypeConfiguration<Product>
             });
 
         builder.HasKey(x => x.Id);
+        builder.Property(x => x.RestaurantStation).HasMaxLength(20);
 
         builder.HasIndex(x => x.TenantId);
         builder.HasIndex(x => new { x.TenantId, x.Kode }).IsUnique();

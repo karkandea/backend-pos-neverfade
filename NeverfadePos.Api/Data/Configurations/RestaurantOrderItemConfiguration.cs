@@ -25,6 +25,7 @@ public sealed class RestaurantOrderItemConfiguration
             });
 
         builder.HasKey(x => x.Id);
+        builder.Property(x => x.KitchenStation).HasMaxLength(20);
         builder.HasIndex(x => new { x.TenantId, x.RestaurantOrderId });
         builder.HasIndex(x => new { x.TenantId, x.KitchenStatus, x.QueuedAt });
 

@@ -39,6 +39,8 @@ public sealed class UpsertRestaurantTableRequestDto
 
 public sealed class RestaurantOrderItemDto
 {
+    public string KitchenStation { get; set; } = "kitchen";
+    public int? DispatchRevision { get; set; }
     public List<RestaurantModifierSnapshot> Modifiers { get; set; } = [];
     public Guid Id { get; set; }
     public Guid ProductId { get; set; }

@@ -16,9 +16,9 @@ public sealed class KitchenOperatorController(IRestaurantService restaurantServi
 {
     [HttpGet]
     public async Task<ActionResult<IReadOnlyList<KitchenOperatorOrderDto>>> GetQueue(
-        CancellationToken cancellationToken)
+        [FromQuery] string? station, CancellationToken cancellationToken)
     {
-        var queue = await restaurantService.GetKitchenQueueAsync(cancellationToken);
+        var queue = await restaurantService.GetKitchenQueueAsync(cancellationToken, station);
         return Ok(queue.Select(KitchenOperatorOrderDto.From).ToList());
     }
 

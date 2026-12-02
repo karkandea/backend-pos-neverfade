@@ -8,7 +8,7 @@ using NeverfadePos.Api.Services.Restaurant;
 namespace NeverfadePos.Api.Controllers;
 
 [ApiController]
-[Authorize]
+[Authorize(Roles = "owner,admin,kasir")]
 [RequireOutletScope]
 [Route("api/restaurant/kitchen")]
 [RequireCapability(TenantCapabilities.KitchenQueue)]
@@ -18,8 +18,8 @@ public sealed class KitchenQueueController(
 {
     [HttpGet]
     public async Task<ActionResult<IReadOnlyList<KitchenQueueOrderDto>>> GetQueue(
-        CancellationToken cancellationToken) =>
-        Ok(await restaurantService.GetKitchenQueueAsync(cancellationToken));
+        [FromQuery] string? station, CancellationToken cancellationToken) =>
+        Ok(await restaurantService.GetKitchenQueueAsync(cancellationToken, station));
 
     [HttpPost("items/{itemId:guid}/status")]
     public async Task<ActionResult<RestaurantOrderItemDto>> UpdateStatus(
