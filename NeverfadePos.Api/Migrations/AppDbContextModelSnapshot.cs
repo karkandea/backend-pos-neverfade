@@ -1515,6 +1515,10 @@ namespace NeverfadePos.Api.Migrations
 
                     b.Property<int?>("GuestCount").HasColumnType("integer");
 
+                    b.Property<Guid?>("OpenRequestId").HasColumnType("uuid");
+
+                    b.Property<Guid>("OutletId").HasColumnType("uuid");
+
                     b.Property<Guid>("OpenedByUserId")
                         .HasColumnType("uuid");
 
@@ -1528,7 +1532,7 @@ namespace NeverfadePos.Api.Migrations
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");
 
-                    b.Property<Guid>("TableId")
+                    b.Property<Guid?>("TableId")
                         .HasColumnType("uuid");
 
                     b.Property<Guid>("TenantId")
@@ -1545,6 +1549,9 @@ namespace NeverfadePos.Api.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("OpenedByUserId");
+                    b.HasIndex("OutletId");
+                    b.HasIndex("TenantId", "OpenRequestId").IsUnique().HasFilter("\"OpenRequestId\" IS NOT NULL");
+                    b.HasIndex("TenantId", "OutletId", "Status", "CreatedAt");
 
                     b.HasIndex("TableId")
                         .IsUnique()
@@ -3599,6 +3606,11 @@ namespace NeverfadePos.Api.Migrations
                     b.HasOne("NeverfadePos.Api.Entities.RestaurantTable", "Table")
                         .WithMany("Orders")
                         .HasForeignKey("TableId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("NeverfadePos.Api.Entities.Outlet", null)
+                        .WithMany()
+                        .HasForeignKey("OutletId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 

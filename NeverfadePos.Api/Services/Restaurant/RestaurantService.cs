@@ -33,11 +33,11 @@ public sealed class RestaurantService(
         var openOrders = await db.RestaurantOrders
             .AsNoTracking()
             .Include(x => x.Items)
-            .Where(x => x.Status == RestaurantConstants.OrderOpen && x.Table!.OutletId == outletId)
+            .Where(x => x.Status == RestaurantConstants.OrderOpen && x.OutletId == outletId && x.TableId != null)
             .ToListAsync(cancellationToken);
 
         var orderByTable = openOrders
-            .ToDictionary(x => x.TableId);
+            .ToDictionary(x => x.TableId!.Value);
 
         return tables
             .Select(table => MapTable(
@@ -145,7 +145,7 @@ public sealed class RestaurantService(
             .AsNoTracking()
             .Include(x => x.Table)
             .Include(x => x.Items)
-            .Where(x => x.Status == RestaurantConstants.OrderOpen && x.Table!.OutletId == RequireOutletId())
+            .Where(x => x.Status == RestaurantConstants.OrderOpen && x.OutletId == RequireOutletId())
             .OrderBy(x => x.CreatedAt)
             .ToListAsync(cancellationToken);
 
@@ -175,40 +175,63 @@ public sealed class RestaurantService(
             ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
         await TenantStockLock.AcquireAsync(db, currentUser.TenantId ?? throw new UnauthorizedAccessException(), cancellationToken);
 
-        var table = await db.RestaurantTables
-            .SingleOrDefaultAsync(
-                x => x.Id == request.TableId && x.OutletId == RequireOutletId(),
-                cancellationToken)
-            ?? throw new KeyNotFoundException("Meja tidak ditemukan.");
+        var type = request.OrderType?.Trim().ToLowerInvariant();
+        if (type is not ("dine_in" or "takeaway") ||
+            type == "takeaway" && (request.TableId.HasValue || request.RequestId is null || request.RequestId == Guid.Empty || request.GuestCount.HasValue) ||
+            type == "dine_in" && (request.TableId is null || request.TableId == Guid.Empty || request.RequestId.HasValue))
+            throw new TenantApiException(422, "RESTAURANT_ORDER_TYPE_INVALID", "Pesanan bungkus memerlukan referensi unik tanpa meja atau jumlah tamu.");
 
-        if (!table.Active)
+        RestaurantTable? table = null;
+        if (type == "takeaway")
         {
-            throw Conflict(
-                "RESTAURANT_TABLE_INACTIVE",
-                "Meja sedang tidak aktif.");
+            var previous = await db.RestaurantOrders.Include(x => x.Table).Include(x => x.Items)
+                .SingleOrDefaultAsync(x => x.OpenRequestId == request.RequestId, cancellationToken);
+            if (previous is not null)
+            {
+                if (previous.OutletId != RequireOutletId() || previous.TableId != null || previous.OpenedByUserId != userId)
+                    throw Conflict("RESTAURANT_REQUEST_CONFLICT", "Referensi pesanan sudah digunakan.");
+                return MapOrder(previous);
+            }
         }
-
-        var existing = await db.RestaurantOrders
-            .Include(x => x.Table)
-            .Include(x => x.Items)
-            .SingleOrDefaultAsync(
-                x =>
-                    x.TableId == table.Id &&
-                    x.Status == RestaurantConstants.OrderOpen,
-                cancellationToken);
-
-        if (existing is not null)
+        else
         {
-            return MapOrder(existing);
-        }
+            table = await db.RestaurantTables
+                .SingleOrDefaultAsync(
+                    x => x.Id == request.TableId && x.OutletId == RequireOutletId(),
+                    cancellationToken)
+                ?? throw new KeyNotFoundException("Meja tidak ditemukan.");
 
-        if (request.GuestCount is int guests && (guests < 1 || guests > table.Capacity))
-            throw Conflict("RESTAURANT_GUEST_CAPACITY", "Jumlah tamu melebihi kapasitas meja.");
+            if (!table.Active)
+            {
+                throw Conflict(
+                    "RESTAURANT_TABLE_INACTIVE",
+                    "Meja sedang tidak aktif.");
+            }
+
+            var existing = await db.RestaurantOrders
+                .Include(x => x.Table)
+                .Include(x => x.Items)
+                .SingleOrDefaultAsync(
+                    x =>
+                        x.TableId == table.Id &&
+                        x.Status == RestaurantConstants.OrderOpen,
+                    cancellationToken);
+
+            if (existing is not null)
+            {
+                return MapOrder(existing);
+            }
+
+            if (request.GuestCount is int guests && (guests < 1 || guests > table.Capacity))
+                throw Conflict("RESTAURANT_GUEST_CAPACITY", "Jumlah tamu melebihi kapasitas meja.");
+        }
         var now = DateTime.UtcNow;
         var order = new RestaurantOrder
         {
             TenantId = tenantId,
-            TableId = table.Id,
+            TableId = table?.Id,
+            OutletId = RequireOutletId(),
+            OpenRequestId = request.RequestId,
             GuestCount = request.GuestCount,
             OpenedByUserId = userId,
             OrderNumber = GenerateOrderNumber(now),
@@ -606,7 +629,7 @@ public sealed class RestaurantService(
             .AsNoTracking()
             .Include(x => x.Table)
             .Include(x => x.Items)
-            .Where(x => x.Status == RestaurantConstants.OrderOpen && x.Table!.OutletId == RequireOutletId())
+            .Where(x => x.Status == RestaurantConstants.OrderOpen && x.OutletId == RequireOutletId())
             .OrderBy(x => x.CreatedAt)
             .ToListAsync(cancellationToken);
 
@@ -624,7 +647,8 @@ public sealed class RestaurantService(
                 OrderNumber = order.OrderNumber,
                 TableId = order.TableId,
                 TableCode = order.Table?.Code ?? string.Empty,
-                TableName = order.Table?.Name ?? string.Empty,
+                TableName = order.Table?.Name ?? "Takeaway",
+                OrderType = order.TableId.HasValue ? "dine_in" : "takeaway",
                 OpenedAt = order.CreatedAt,
                 Items = order.Items
                     .Where(item => visible.Contains(item.KitchenStatus))
@@ -649,7 +673,7 @@ public sealed class RestaurantService(
         var item = await db.RestaurantOrderItems
             .Include(x => x.RestaurantOrder)
             .SingleOrDefaultAsync(x => x.Id == itemId &&
-                x.RestaurantOrder!.Table!.OutletId == RequireOutletId(), cancellationToken)
+                x.RestaurantOrder!.OutletId == RequireOutletId(), cancellationToken)
             ?? throw new KeyNotFoundException("Item dapur tidak ditemukan.");
 
         if (item.RestaurantOrder?.Status != RestaurantConstants.OrderOpen)
@@ -748,7 +772,7 @@ public sealed class RestaurantService(
         var order = await query
             .Include(x => x.Table)
             .Include(x => x.Items)
-            .SingleOrDefaultAsync(x => x.Id == orderId && x.Table!.OutletId == RequireOutletId(), cancellationToken);
+            .SingleOrDefaultAsync(x => x.Id == orderId && x.OutletId == RequireOutletId(), cancellationToken);
 
         return order
             ?? throw new KeyNotFoundException("Pesanan meja tidak ditemukan.");
@@ -852,7 +876,8 @@ public sealed class RestaurantService(
             OrderNumber = order.OrderNumber,
             TableId = order.TableId,
             TableCode = order.Table?.Code ?? string.Empty,
-            TableName = order.Table?.Name ?? string.Empty,
+            TableName = order.Table?.Name ?? "Takeaway",
+                OrderType = order.TableId.HasValue ? "dine_in" : "takeaway",
             Status = order.Status,
             TransactionId = order.TransactionId,
             CancellationReason = order.CancellationReason,

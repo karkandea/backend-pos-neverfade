@@ -3,9 +3,10 @@ namespace NeverfadePos.Api.DTOs.Restaurant;
 /// <summary>Price-free kitchen ticket. No transaction, payment or customer fields.</summary>
 public sealed class KitchenOperatorOrderDto
 {
+    public string OrderType { get; set; } = "dine_in";
     public Guid OrderId { get; set; }
     public string OrderNumber { get; set; } = string.Empty;
-    public Guid TableId { get; set; }
+    public Guid? TableId { get; set; }
     public string TableCode { get; set; } = string.Empty;
     public string TableName { get; set; } = string.Empty;
     public DateTime OpenedAt { get; set; }
@@ -13,7 +14,7 @@ public sealed class KitchenOperatorOrderDto
 
     public static KitchenOperatorOrderDto From(KitchenQueueOrderDto order) => new()
     {
-        OrderId = order.OrderId, OrderNumber = order.OrderNumber,
+        OrderId = order.OrderId, OrderNumber = order.OrderNumber, OrderType = order.OrderType,
         TableId = order.TableId, TableCode = order.TableCode,
         TableName = order.TableName, OpenedAt = order.OpenedAt,
         Items = order.Items.Select(KitchenOperatorItemDto.From).ToList()

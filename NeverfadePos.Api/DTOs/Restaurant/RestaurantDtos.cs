@@ -56,11 +56,12 @@ public sealed class RestaurantOrderItemDto
 
 public sealed class RestaurantOrderDto
 {
+    public string OrderType { get; set; } = "dine_in";
     public int? GuestCount { get; set; }
     public long Version { get; set; }
     public Guid Id { get; set; }
     public string OrderNumber { get; set; } = string.Empty;
-    public Guid TableId { get; set; }
+    public Guid? TableId { get; set; }
     public string TableCode { get; set; } = string.Empty;
     public string TableName { get; set; } = string.Empty;
     public string Status { get; set; } = string.Empty;
@@ -76,8 +77,10 @@ public sealed class RestaurantOrderDto
 
 public sealed class OpenRestaurantOrderRequestDto
 {
+    public Guid? RequestId { get; set; }
+    public string OrderType { get; set; } = "dine_in";
     [Range(1, 100)] public int? GuestCount { get; set; }
-    public Guid TableId { get; set; }
+    public Guid? TableId { get; set; }
 }
 
 public sealed class AddRestaurantOrderItemRequestDto
@@ -119,9 +122,10 @@ public sealed class CloseRestaurantOrderRequestDto
 
 public sealed class KitchenQueueOrderDto
 {
+    public string OrderType { get; set; } = "dine_in";
     public Guid OrderId { get; set; }
     public string OrderNumber { get; set; } = string.Empty;
-    public Guid TableId { get; set; }
+    public Guid? TableId { get; set; }
     public string TableCode { get; set; } = string.Empty;
     public string TableName { get; set; } = string.Empty;
     public DateTime OpenedAt { get; set; }

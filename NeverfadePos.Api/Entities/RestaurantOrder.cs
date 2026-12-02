@@ -4,7 +4,9 @@ namespace NeverfadePos.Api.Entities;
 
 public sealed class RestaurantOrder : BaseEntity
 {
-    public Guid TableId { get; set; }
+    public Guid? TableId { get; set; }
+    public Guid OutletId { get; set; }
+    public Guid? OpenRequestId { get; set; }
     public int? GuestCount { get; set; }
     public long Version { get; set; } = 1;
     public Guid OpenedByUserId { get; set; }

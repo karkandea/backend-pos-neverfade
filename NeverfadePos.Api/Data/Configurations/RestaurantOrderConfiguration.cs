@@ -19,6 +19,10 @@ public sealed class RestaurantOrderConfiguration
         builder.Property(x => x.Version).IsConcurrencyToken();
         builder.HasIndex(x => new { x.TenantId, x.OrderNumber }).IsUnique();
         builder.HasIndex(x => new { x.TenantId, x.Status, x.CreatedAt });
+        builder.HasIndex(x => new { x.TenantId, x.OpenRequestId }).IsUnique()
+            .HasFilter("\"OpenRequestId\" IS NOT NULL");
+        builder.HasIndex(x => new { x.TenantId, x.OutletId, x.Status, x.CreatedAt });
+        builder.HasOne<Outlet>().WithMany().HasForeignKey(x => x.OutletId).OnDelete(DeleteBehavior.Restrict);
         builder.HasIndex(x => x.TableId)
             .IsUnique()
             .HasFilter("\"Status\" = 'open'");
