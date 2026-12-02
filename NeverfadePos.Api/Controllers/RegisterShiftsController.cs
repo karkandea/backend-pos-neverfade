@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -63,7 +64,7 @@ public sealed class RegisterShiftsController(AppDbContext db, CurrentUser actor,
     {
         var query = db.RegisterShifts.AsNoTracking().Where(x => x.OutletId == OutletId);
         if (!CanReview) query = query.Where(x => x.CashierId == ActorId);
-        return Ok(await query.OrderByDescending(x => x.CreatedAt).Take(100).ToListAsync(ct));
+        return Ok(await query.OrderBy(x => x.ClosedAt != null).ThenByDescending(x => x.CreatedAt).Take(100).ToListAsync(ct));
     }
     [HttpGet("{id:guid}")]
     public async Task<IActionResult> Detail(Guid id, CancellationToken ct) =>
@@ -138,21 +139,36 @@ public sealed class RegisterShiftsController(AppDbContext db, CurrentUser actor,
     }
 
     [HttpPost("{id:guid}/close")]
-    public async Task<IActionResult> Close(Guid id, CloseRegisterShift req, CancellationToken ct)
+    public Task<IActionResult> Close(Guid id, CloseRegisterShift req, CancellationToken ct) =>
+        CloseCore(id, req, false, ct);
+
+    [HttpPost("{id:guid}/recover-close")]
+    [Authorize(Roles = "owner")]
+    [RequireRecentSharedDeviceReauth]
+    public Task<IActionResult> RecoverClose(Guid id, CloseRegisterShift req, CancellationToken ct) =>
+        CloseCore(id, req, true, ct);
+
+    private async Task<IActionResult> CloseCore(Guid id, CloseRegisterShift req, bool recovery, CancellationToken ct)
     {
         if (!ValidMoney(req.ActualCash)) throw Invalid("SHIFT_CLOSE_INVALID", "Kas aktual wajib valid.");
         var reason = string.IsNullOrWhiteSpace(req.Reason) ? null : req.Reason.Trim();
+        if (recovery && (reason is null || req.ExpectedCash is null))
+            throw Invalid("SHIFT_RECOVERY_DETAILS_REQUIRED", "Pemulihan shift wajib menyertakan alasan dan kas ekspektasi terbaru.");
         await using var tx = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync(ct) : null;
         await TenantStockLock.AcquireAsync(db, TenantId, ct);
-        var shift = await Find(id, false, ct);
+        var shift = await Find(id, recovery, ct);
+        if (recovery && shift.CashierId == ActorId)
+            throw Conflict("SHIFT_RECOVERY_NOT_REQUIRED", "Gunakan tutup shift biasa untuk shift sendiri.");
         if (shift.ClosedAt is not null)
         {
-            if (shift.ActualCash != req.ActualCash || shift.CloseReason != reason)
+            if (shift.ActualCash != req.ActualCash || shift.CloseReason != reason ||
+                shift.ClosedByUserId != ActorId ||
+                req.ExpectedCash.HasValue && shift.ExpectedCash != req.ExpectedCash)
                 throw Conflict("SHIFT_CLOSE_CONFLICT", "Shift sudah ditutup dengan ringkasan lain.");
             return Ok(await Summary(shift, ct));
         }
         if (await db.SaleQuotes.AsNoTracking().AnyAsync(x => x.OutletId == OutletId &&
-            x.CreatedByUserId == ActorId && x.Status == "quoted" && x.PreparedAt != null &&
+            x.CreatedByUserId == shift.CashierId && x.Status == "quoted" && x.PreparedAt != null &&
             x.IdempotencyKey != null, ct))
             throw Conflict("SHIFT_CASH_ATTEMPT_PENDING", "Pulihkan atau selesaikan transaksi tunai yang belum pasti sebelum menutup shift.");
         var summary = await Summary(shift, ct);
@@ -167,6 +183,18 @@ public sealed class RegisterShiftsController(AppDbContext db, CurrentUser actor,
         shift.CloseReason = reason;
         shift.ClosedAt = DateTime.UtcNow;
         shift.ClosedByUserId = ActorId;
+        if (recovery)
+            db.TenantAuditEvents.Add(new TenantAuditEvent
+            {
+                TenantId = TenantId, ActorUserId = ActorId,
+                EventType = "REGISTER_SHIFT_RECOVERY_CLOSED",
+                Metadata = JsonSerializer.Serialize(new
+                {
+                    shiftId = shift.Id, outletId = shift.OutletId, cashierId = shift.CashierId,
+                    expectedCash = summary.ExpectedCash, actualCash = req.ActualCash,
+                    difference, reason
+                })
+            });
         await db.SaveChangesAsync(ct);
         if (tx is not null) await tx.CommitAsync(ct);
         return Ok(await Summary(shift, ct));
