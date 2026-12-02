@@ -1636,6 +1636,18 @@ namespace NeverfadePos.Api.Migrations
 
                     b.Property<int?>("DispatchRevision").HasColumnType("integer");
 
+                    b.Property<string>("VoidReason").HasMaxLength(500).HasColumnType("character varying(500)");
+
+                    b.Property<string>("VoidPreviousStatus").HasMaxLength(20).HasColumnType("character varying(20)");
+
+                    b.Property<DateTime?>("VoidedAt").HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("VoidedBy").HasColumnType("uuid");
+
+                    b.Property<DateTime?>("VoidAcknowledgedAt").HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("VoidAcknowledgedBy").HasColumnType("uuid");
+
                     b.HasKey("Id");
 
                     b.HasIndex("ProductId");

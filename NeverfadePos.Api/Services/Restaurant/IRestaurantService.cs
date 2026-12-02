@@ -47,6 +47,11 @@ public interface IRestaurantService
         Guid orderId,
         CancellationToken cancellationToken = default, long? expectedVersion = null);
 
+    Task<RestaurantOrderDto> VoidItemAsync(Guid orderId, Guid itemId, VoidRestaurantItemRequestDto request,
+        CancellationToken cancellationToken = default);
+
+    Task<RestaurantOrderItemDto> AcknowledgeVoidAsync(Guid itemId, CancellationToken cancellationToken = default);
+
     Task<RestaurantOrderDto> CancelOrderAsync(
         Guid orderId,
         CancelRestaurantOrderRequestDto request,

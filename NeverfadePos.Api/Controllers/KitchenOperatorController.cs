@@ -22,6 +22,11 @@ public sealed class KitchenOperatorController(IRestaurantService restaurantServi
         return Ok(queue.Select(KitchenOperatorOrderDto.From).ToList());
     }
 
+    [HttpPost("items/{itemId:guid}/acknowledge-void")]
+    [Authorize(Roles = "dapur")]
+    public async Task<ActionResult<KitchenOperatorItemDto>> AcknowledgeVoid(Guid itemId, CancellationToken cancellationToken) =>
+        Ok(KitchenOperatorItemDto.From(await restaurantService.AcknowledgeVoidAsync(itemId, cancellationToken)));
+
     [HttpPost("items/{itemId:guid}/status")]
     public async Task<ActionResult<KitchenOperatorItemDto>> UpdateStatus(
         Guid itemId, UpdateKitchenStatusRequestDto request,

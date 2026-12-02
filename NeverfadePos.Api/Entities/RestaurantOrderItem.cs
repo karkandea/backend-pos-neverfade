@@ -12,6 +12,12 @@ public sealed class RestaurantOrderItem : BaseEntity
     public string? ModifiersJson { get; set; }
     public string? KitchenStation { get; set; }
     public int? DispatchRevision { get; set; }
+    public string? VoidReason { get; set; }
+    public string? VoidPreviousStatus { get; set; }
+    public DateTime? VoidedAt { get; set; }
+    public Guid? VoidedBy { get; set; }
+    public DateTime? VoidAcknowledgedAt { get; set; }
+    public Guid? VoidAcknowledgedBy { get; set; }
     public int Qty { get; set; }
     public string? Note { get; set; }
     public string KitchenStatus { get; set; } =

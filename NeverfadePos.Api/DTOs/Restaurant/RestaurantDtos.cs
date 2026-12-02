@@ -39,6 +39,11 @@ public sealed class UpsertRestaurantTableRequestDto
 
 public sealed class RestaurantOrderItemDto
 {
+    public string? VoidReason { get; set; }
+    public string? VoidPreviousStatus { get; set; }
+    public DateTime? VoidedAt { get; set; }
+    public DateTime? VoidAcknowledgedAt { get; set; }
+
     public string KitchenStation { get; set; } = "kitchen";
     public int? DispatchRevision { get; set; }
     public List<RestaurantModifierSnapshot> Modifiers { get; set; } = [];
@@ -135,4 +140,12 @@ public sealed class KitchenQueueOrderDto
     public string TableName { get; set; } = string.Empty;
     public DateTime OpenedAt { get; set; }
     public List<RestaurantOrderItemDto> Items { get; set; } = new();
+}
+
+public sealed class VoidRestaurantItemRequestDto
+{
+    [Required, StringLength(500, MinimumLength = 3)]
+    public string Reason { get; set; } = string.Empty;
+    [Range(1, long.MaxValue)]
+    public long ExpectedVersion { get; set; }
 }

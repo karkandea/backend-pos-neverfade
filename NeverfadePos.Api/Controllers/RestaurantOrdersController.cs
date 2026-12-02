@@ -79,6 +79,13 @@ public sealed class RestaurantOrdersController(
             orderId,
             cancellationToken, expectedVersion));
 
+    [HttpPost("{orderId:guid}/items/{itemId:guid}/void")]
+    [Authorize(Roles = "owner,admin")]
+    [RequireRecentSharedDeviceReauth]
+    public async Task<ActionResult<RestaurantOrderDto>> VoidItem(Guid orderId, Guid itemId,
+        VoidRestaurantItemRequestDto request, CancellationToken cancellationToken) =>
+        Ok(await restaurantService.VoidItemAsync(orderId, itemId, request, cancellationToken));
+
     [HttpPost("{orderId:guid}/cancel")]
     [Authorize(Roles = "owner,admin")]
     public async Task<ActionResult<RestaurantOrderDto>> Cancel(

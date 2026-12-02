@@ -21,6 +21,11 @@ public sealed class KitchenQueueController(
         [FromQuery] string? station, CancellationToken cancellationToken) =>
         Ok(await restaurantService.GetKitchenQueueAsync(cancellationToken, station));
 
+    [HttpPost("items/{itemId:guid}/acknowledge-void")]
+    [Authorize(Roles = "owner,admin")]
+    public async Task<ActionResult<RestaurantOrderItemDto>> AcknowledgeVoid(Guid itemId, CancellationToken cancellationToken) =>
+        Ok(await restaurantService.AcknowledgeVoidAsync(itemId, cancellationToken));
+
     [HttpPost("items/{itemId:guid}/status")]
     public async Task<ActionResult<RestaurantOrderItemDto>> UpdateStatus(
         Guid itemId,

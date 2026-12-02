@@ -462,6 +462,86 @@ public sealed class RestaurantService(
         return MapOrder(order);
     }
 
+    public async Task<RestaurantOrderDto> VoidItemAsync(Guid orderId, Guid itemId,
+        VoidRestaurantItemRequestDto request, CancellationToken cancellationToken = default)
+    {
+        var (tenantId, userId) = RequireAdmin();
+        var reason = RequiredText(request.Reason, 3, 500, "Alasan void wajib diisi.");
+        await using var tx = db.Database.IsRelational() && db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        await TenantStockLock.AcquireAsync(db, tenantId, cancellationToken);
+        var order = await LoadOpenOrderAsync(orderId, cancellationToken);
+        var item = order.Items.SingleOrDefault(x => x.Id == itemId)
+            ?? throw new KeyNotFoundException("Item pesanan tidak ditemukan.");
+        if (item.KitchenStatus == RestaurantConstants.KitchenCancelled)
+        {
+            if (item.VoidedBy == userId && item.VoidReason == reason) return MapOrder(order);
+            throw Conflict("RESTAURANT_ITEM_ALREADY_VOIDED", "Item sudah dibatalkan.");
+        }
+        EnsureVersion(order, request.ExpectedVersion);
+        if (item.KitchenStatus is not (RestaurantConstants.KitchenQueued or RestaurantConstants.KitchenPreparing or RestaurantConstants.KitchenReady))
+            throw Conflict("RESTAURANT_VOID_NOT_ALLOWED", "Void hanya untuk item terkirim yang belum disajikan. Gunakan hapus untuk draft.");
+        var now = DateTime.UtcNow;
+        MarkVoid(item, reason, userId, now);
+        order.UpdatedAt = now;
+        order.Version++;
+        db.TenantAuditEvents.Add(new TenantAuditEvent
+        {
+            TenantId = tenantId, ActorUserId = userId, EventType = "RESTAURANT_ITEM_VOIDED",
+            Metadata = JsonSerializer.Serialize(new { orderId, itemId, productId = item.ProductId,
+                qty = item.Qty, station = item.KitchenStation ?? "kitchen",
+                previousStatus = item.VoidPreviousStatus, item.DispatchRevision, reason })
+        });
+        await db.SaveChangesAsync(cancellationToken);
+        if (tx is not null) await tx.CommitAsync(cancellationToken);
+        return MapOrder(order);
+    }
+
+    private static void MarkVoid(RestaurantOrderItem item, string reason, Guid actorId, DateTime now)
+    {
+        if (item.KitchenStatus == RestaurantConstants.KitchenCancelled) return;
+        item.VoidPreviousStatus = item.KitchenStatus;
+        item.VoidReason = reason;
+        item.VoidedAt = now;
+        item.VoidedBy = actorId;
+        item.KitchenStatus = RestaurantConstants.KitchenCancelled;
+        item.UpdatedAt = now;
+        // Unsent drafts never generated a kitchen ticket.
+        if (item.QueuedAt is null)
+        {
+            item.VoidAcknowledgedAt = now;
+            item.VoidAcknowledgedBy = actorId;
+        }
+    }
+
+    public async Task<RestaurantOrderItemDto> AcknowledgeVoidAsync(Guid itemId, CancellationToken cancellationToken = default)
+    {
+        var (tenantId, userId) = RequireKitchenUser();
+        if (currentUser.Role is not ("owner" or "admin" or "dapur"))
+            throw new TenantApiException(403, "RESTAURANT_VOID_ACK_FORBIDDEN", "Konfirmasi pembatalan hanya untuk dapur atau pengelola.");
+        await using var tx = db.Database.IsRelational() && db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        await TenantStockLock.AcquireAsync(db, tenantId, cancellationToken);
+        var item = await db.RestaurantOrderItems.Include(x => x.RestaurantOrder)
+            .SingleOrDefaultAsync(x => x.Id == itemId && x.RestaurantOrder!.OutletId == RequireOutletId(), cancellationToken)
+            ?? throw new KeyNotFoundException("Item dapur tidak ditemukan.");
+        if (item.KitchenStatus != RestaurantConstants.KitchenCancelled || item.VoidedAt is null || item.QueuedAt is null)
+            throw Conflict("RESTAURANT_VOID_ACK_INVALID", "Tidak ada pembatalan dapur untuk item ini.");
+        if (item.VoidAcknowledgedAt is not null) return MapItem(item);
+        item.VoidAcknowledgedAt = DateTime.UtcNow;
+        item.VoidAcknowledgedBy = userId;
+        item.UpdatedAt = item.VoidAcknowledgedAt.Value;
+        db.TenantAuditEvents.Add(new TenantAuditEvent
+        {
+            TenantId = tenantId, ActorUserId = userId, EventType = "RESTAURANT_VOID_ACKNOWLEDGED",
+            Metadata = JsonSerializer.Serialize(new { orderId = item.RestaurantOrderId, itemId,
+                station = item.KitchenStation ?? "kitchen" })
+        });
+        await db.SaveChangesAsync(cancellationToken);
+        if (tx is not null) await tx.CommitAsync(cancellationToken);
+        return MapItem(item);
+    }
+
     public async Task<RestaurantOrderDto> CancelOrderAsync(
         Guid orderId,
         CancelRestaurantOrderRequestDto request,
@@ -489,8 +569,7 @@ public sealed class RestaurantService(
         foreach (var item in order.Items.Where(
             x => x.KitchenStatus != RestaurantConstants.KitchenServed))
         {
-            item.KitchenStatus = RestaurantConstants.KitchenCancelled;
-            item.UpdatedAt = now;
+            MarkVoid(item, reason, userId, now);
         }
 
         db.TenantAuditEvents.Add(new TenantAuditEvent
@@ -652,9 +731,13 @@ public sealed class RestaurantService(
             .AsNoTracking()
             .Include(x => x.Table)
             .Include(x => x.Items)
-            .Where(x => x.Status != RestaurantConstants.OrderCancelled && x.OutletId == RequireOutletId() &&
-                x.Items.Any(i => i.KitchenStatus == RestaurantConstants.KitchenQueued ||
-                    i.KitchenStatus == RestaurantConstants.KitchenPreparing || i.KitchenStatus == RestaurantConstants.KitchenReady))
+            .Where(x => x.OutletId == RequireOutletId() && x.Items.Any(i =>
+                (x.Status != RestaurantConstants.OrderCancelled &&
+                    (i.KitchenStatus == RestaurantConstants.KitchenQueued ||
+                     i.KitchenStatus == RestaurantConstants.KitchenPreparing ||
+                     i.KitchenStatus == RestaurantConstants.KitchenReady)) ||
+                (i.KitchenStatus == RestaurantConstants.KitchenCancelled && i.VoidedAt != null &&
+                    i.QueuedAt != null && i.VoidAcknowledgedAt == null)))
             .OrderBy(x => x.CreatedAt)
             .ToListAsync(cancellationToken);
 
@@ -676,7 +759,9 @@ public sealed class RestaurantService(
                 OrderType = order.TableId.HasValue ? "dine_in" : "takeaway",
                 OpenedAt = order.CreatedAt,
                 Items = order.Items
-                    .Where(item => visible.Contains(item.KitchenStatus) &&
+                    .Where(item => ((order.Status != RestaurantConstants.OrderCancelled && visible.Contains(item.KitchenStatus)) ||
+                        (item.KitchenStatus == RestaurantConstants.KitchenCancelled && item.VoidedAt != null &&
+                         item.QueuedAt != null && item.VoidAcknowledgedAt == null)) &&
                         (station == null || (item.KitchenStation ?? "kitchen") == station))
                     .OrderBy(item => item.QueuedAt ?? item.CreatedAt)
                     .Select(MapItem)
@@ -713,6 +798,9 @@ public sealed class RestaurantService(
             .Trim()
             .ToLowerInvariant();
 
+        if (item.KitchenStatus == RestaurantConstants.KitchenCancelled ||
+            requested is not (RestaurantConstants.KitchenPreparing or RestaurantConstants.KitchenReady or RestaurantConstants.KitchenServed))
+            throw Conflict("RESTAURANT_KITCHEN_INVALID_TRANSITION", "Item dibatalkan atau status tidak valid.");
         if (requested == item.KitchenStatus)
         {
             return MapItem(item);
@@ -931,6 +1019,10 @@ public sealed class RestaurantService(
             Modifiers = RestaurantModifiers.Snapshot(item.ModifiersJson),
             KitchenStation = item.KitchenStation ?? "kitchen",
             DispatchRevision = item.DispatchRevision,
+            VoidReason = item.VoidReason,
+            VoidPreviousStatus = item.VoidPreviousStatus,
+            VoidedAt = item.VoidedAt,
+            VoidAcknowledgedAt = item.VoidAcknowledgedAt,
             KitchenStatus = item.KitchenStatus,
             CreatedAt = item.CreatedAt,
             QueuedAt = item.QueuedAt,

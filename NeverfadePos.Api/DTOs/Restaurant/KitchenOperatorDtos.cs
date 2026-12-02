@@ -23,6 +23,11 @@ public sealed class KitchenOperatorOrderDto
 
 public sealed class KitchenOperatorItemDto
 {
+    public string? VoidReason { get; set; }
+    public string? VoidPreviousStatus { get; set; }
+    public DateTime? VoidedAt { get; set; }
+    public DateTime? VoidAcknowledgedAt { get; set; }
+
     public string KitchenStation { get; set; } = "kitchen";
     public int? DispatchRevision { get; set; }
     public Guid Id { get; set; }
@@ -42,6 +47,8 @@ public sealed class KitchenOperatorItemDto
     {
         Id = item.Id, ProductId = item.ProductId, Nama = item.Nama,
         KitchenStation = item.KitchenStation, DispatchRevision = item.DispatchRevision,
+        VoidReason = item.VoidReason, VoidPreviousStatus = item.VoidPreviousStatus,
+        VoidedAt = item.VoidedAt, VoidAcknowledgedAt = item.VoidAcknowledgedAt,
         Qty = item.Qty, Note = item.Note, Modifiers = item.Modifiers.Select(x => $"{x.Group}: {x.Label}").ToList(), KitchenStatus = item.KitchenStatus,
         CreatedAt = item.CreatedAt, QueuedAt = item.QueuedAt,
         PreparingAt = item.PreparingAt, ReadyAt = item.ReadyAt, ServedAt = item.ServedAt
