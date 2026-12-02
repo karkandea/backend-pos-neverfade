@@ -25,6 +25,7 @@ public class Product : BaseEntity
     public string Satuan { get; set; } = string.Empty;
 
     public string Deskripsi { get; set; } = string.Empty;
+    public string? RestaurantModifiersJson { get; set; }
 
     public string Type { get; set; } = ProductTypes.Goods;
 

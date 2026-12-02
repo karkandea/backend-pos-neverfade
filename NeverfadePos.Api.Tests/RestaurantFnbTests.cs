@@ -33,6 +33,61 @@ public sealed class RestaurantFnbTests
     }
 
     [Fact]
+    public async Task S5_ModifierSnapshot_AndOrderBoundCashReplay()
+    {
+        await using var factory = new RestaurantApiFactory();
+        await EnableFoodBeverageAsync(factory);
+        var product = await SeedProductAsync(factory);
+        using var owner = await CreateTenantClientAsync(factory, "owner", "owner123");
+        using var cashier = await CreateTenantClientAsync(factory, "kasir", "kasir123");
+        var modifierPath = $"/api/restaurant/modifiers/{product.Id}";
+        var initial = (await owner.GetFromJsonAsync<RestaurantModifierCatalog>(modifierPath))!;
+        var option = new RestaurantModifierOption(Guid.NewGuid(), "Extra shot", 5000m);
+        var groups = new List<RestaurantModifierGroup> { new(Guid.NewGuid(), "Topping", 1, 1, new() {option}) };
+        var update = new RestaurantModifierUpdate(initial.Version, groups);
+        Assert.Equal(HttpStatusCode.Forbidden, (await cashier.PutAsJsonAsync(modifierPath, update)).StatusCode);
+        var saved = await owner.PutAsJsonAsync(modifierPath, update);
+        Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+        var catalog = (await saved.Content.ReadFromJsonAsync<RestaurantModifierCatalog>())!;
+        var opened = await cashier.PostAsJsonAsync("/api/restaurant/orders", new {orderType="takeaway",requestId=Guid.NewGuid()});
+        Assert.Equal(HttpStatusCode.OK, opened.StatusCode);
+        var order = (await opened.Content.ReadFromJsonAsync<RestaurantOrderDto>())!;
+        var root = $"/api/restaurant/orders/{order.Id}";
+        var invalid = await cashier.PostAsJsonAsync(root+"/items",new {productId=product.Id,qty=1,modifierCatalogVersion=catalog.Version});
+        Assert.Equal(HttpStatusCode.UnprocessableEntity,invalid.StatusCode);
+        var stale = await cashier.PostAsJsonAsync(root+"/items",new {productId=product.Id,qty=1,modifierOptionIds=new[]{option.Id},modifierCatalogVersion=initial.Version});
+        Assert.Equal(HttpStatusCode.Conflict,stale.StatusCode);
+        var added = await cashier.PostAsJsonAsync(root+"/items",new {productId=product.Id,qty=2,modifierOptionIds=new[]{option.Id},modifierCatalogVersion=catalog.Version});
+        Assert.Equal(HttpStatusCode.OK,added.StatusCode);
+        var item = Assert.Single((await added.Content.ReadFromJsonAsync<RestaurantOrderDto>())!.Items);
+        Assert.Equal(product.HargaJual+5000m,item.HargaJual);
+        Assert.Equal(option.Id,Assert.Single(item.Modifiers).OptionId);
+        var changedGroups = new List<RestaurantModifierGroup> {groups[0] with {Options=new(){option with {Price=9000m}}}};
+        Assert.Equal(HttpStatusCode.OK,(await owner.PutAsJsonAsync(modifierPath,new RestaurantModifierUpdate(catalog.Version,changedGroups))).StatusCode);
+        var sent = await cashier.PostAsync(root+"/send-to-kitchen",null);
+        Assert.Equal(HttpStatusCode.OK,sent.StatusCode);
+        var queued = (await sent.Content.ReadFromJsonAsync<RestaurantOrderDto>())!;
+        Assert.Equal(item.HargaJual*2,queued.Subtotal);
+        var sale = new CreateTransactionDto {
+            RestaurantOrderId=queued.Id, RestaurantOrderVersion=queued.Version,
+            Items=new(){new CreateTransactionItemDto {Id=product.Id,RestaurantOrderItemId=item.Id,
+                Nama=item.Nama,HargaJual=item.HargaJual,Qty=2,Quantity=2,Subtotal=queued.Subtotal}},
+            Subtotal=queued.Subtotal,Total=queued.Subtotal,MetodePembayaran="tunai",Dibayar=queued.Subtotal
+        };
+        var paid = await cashier.PostAsJsonAsync("/api/transactions",sale);
+        Assert.Equal(HttpStatusCode.OK,paid.StatusCode);
+        var trx = (await paid.Content.ReadFromJsonAsync<TransactionDto>())!;
+        Assert.Equal(queued.Subtotal,trx.Total);
+        var closed = (await cashier.GetFromJsonAsync<RestaurantOrderDto>(root))!;
+        Assert.Equal(trx.Id,closed.TransactionId);
+        Assert.Equal(RestaurantConstants.OrderClosed,closed.Status);
+        var replay = await cashier.PostAsJsonAsync("/api/transactions",sale);
+        Assert.Equal(HttpStatusCode.OK,replay.StatusCode);
+        Assert.Equal(trx.Id,(await replay.Content.ReadFromJsonAsync<TransactionDto>())!.Id);
+        Assert.Contains((await cashier.GetFromJsonAsync<List<KitchenQueueOrderDto>>("/api/restaurant/kitchen"))!,x=>x.OrderId==order.Id);
+    }
+
+    [Fact]
     public async Task S5_Takeaway_WithoutTable_IsRecoverable_AndEntersKitchen()
     {
         await using var factory = new RestaurantApiFactory();

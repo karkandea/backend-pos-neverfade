@@ -1,10 +1,12 @@
 using Microsoft.EntityFrameworkCore;
+using System.Text.Json;
 using NeverfadePos.Api.Auth;
 using NeverfadePos.Api.Common;
 using NeverfadePos.Api.Data;
 using NeverfadePos.Api.DTOs.Transaction;
 using NeverfadePos.Api.Entities;
 using NeverfadePos.Api.Services.Retail;
+using NeverfadePos.Api.Services.Restaurant;
 using NeverfadePos.Api.Services.Sales;
 using NeverfadePos.Api.Services.Stock;
 using NeverfadePos.Api.Services.Outlet;
@@ -151,12 +153,47 @@ public sealed class TransactionService(
                 "Pajak harus berada antara 0 sampai 100 persen.");
         }
 
-        await using var ownedTransaction = db.Database.CurrentTransaction is null
+        await using var ownedTransaction = db.Database.IsRelational() && db.Database.CurrentTransaction is null
             ? await db.Database.BeginTransactionAsync(cancellationToken)
             : null;
         await TenantStockLock.AcquireAsync(db, currentUser.TenantId.Value, cancellationToken);
         var activeOutlet = outletContext.OutletId
             ?? throw new InvalidOperationException("Cash sale requires outlet scope.");
+        RestaurantOrder? restaurant = null;
+        Dictionary<Guid, RestaurantOrderItem>? restaurantItems = null;
+        if (request.RestaurantOrderId.HasValue || request.RestaurantOrderVersion.HasValue)
+        {
+            if (!request.RestaurantOrderId.HasValue || request.RestaurantOrderVersion is null ||
+                request.SourceQuoteId.HasValue || currentUser.Role is not ("owner" or "admin" or "kasir"))
+                throw new TenantApiException(422, "RESTAURANT_CHECKOUT_INVALID", "Konteks pembayaran restoran tidak valid.");
+            restaurant = await db.RestaurantOrders.Include(x => x.Items).SingleOrDefaultAsync(x =>
+                x.Id == request.RestaurantOrderId && x.OutletId == activeOutlet, cancellationToken)
+                ?? throw new KeyNotFoundException("Pesanan restoran tidak ditemukan.");
+            if (restaurant.Status == RestaurantConstants.OrderClosed && restaurant.TransactionId is Guid paidId)
+            {
+                var paidSale = await db.Transactions.AsNoTracking().Include(x => x.Items).SingleAsync(x => x.Id == paidId && x.OutletId == activeOutlet, cancellationToken);
+                if (paidSale.KasirId != currentUser.UserId.Value || paidSale.Status != TransactionStatuses.Paid ||
+                    paidSale.MetodePembayaran.ToLower() != "tunai" ||
+                    paidSale.Total != Money(request.Total) || paidSale.Dibayar != Money(request.Dibayar) ||
+                    paidSale.CustomerId != request.CustomerId || paidSale.Disc != request.Disc || paidSale.Tax != request.Tax ||
+                    paidSale.Subtotal != Money(request.Subtotal) || paidSale.Kembalian != Money(request.Kembalian) ||
+                    paidSale.Items.Count != request.Items.Count ||
+                    request.Items.Select(x => x.RestaurantOrderItemId).Distinct().Count() != request.Items.Count ||
+                    !request.Items.All(x => x.RestaurantOrderItemId is Guid lineId && paidSale.Items.Any(y =>
+                        y.LineKey == lineId.ToString("N") && y.ProductId == x.Id && y.Qty == x.Qty &&
+                        y.Quantity == (x.Quantity ?? x.Qty) && y.HargaJual == Money(x.HargaJual) &&
+                        y.Subtotal == Money(x.Subtotal))))
+                    throw new TenantApiException(409, "RESTAURANT_ALREADY_PAID", "Pesanan sudah dibayar. Periksa riwayat transaksi.");
+                return await GetByIdAsync(paidId, activeOutlet, cancellationToken);
+            }
+            if (restaurant.Status != RestaurantConstants.OrderOpen || restaurant.Version != request.RestaurantOrderVersion.Value)
+                throw new TenantApiException(409, "RESTAURANT_ORDER_STALE", "Pesanan berubah atau tidak aktif. Muat ulang.");
+            restaurantItems = restaurant.Items.Where(x => x.KitchenStatus != RestaurantConstants.KitchenCancelled)
+                .ToDictionary(x => x.Id);
+            if (restaurantItems.Count == 0 || restaurantItems.Values.Any(x => x.KitchenStatus == RestaurantConstants.KitchenDraft) ||
+                request.Items.Count != restaurantItems.Count)
+                throw new TenantApiException(409, "RESTAURANT_CHECKOUT_INVALID", "Seluruh item aktif harus dikirim ke dapur sebelum pembayaran.");
+        }
         var shift = await db.RegisterShifts.SingleOrDefaultAsync(x =>
             x.OutletId == activeOutlet && x.CashierId == currentUser.UserId.Value && x.ClosedAt == null,
             cancellationToken);
@@ -188,7 +225,20 @@ public sealed class TransactionService(
 
         foreach (var item in request.Items)
         {
-            var lineKey = item.LineKey ?? Guid.NewGuid().ToString("N");
+            RestaurantOrderItem? orderItem = null;
+            if (restaurantItems is not null)
+            {
+                if (!item.RestaurantOrderItemId.HasValue ||
+                    !restaurantItems.TryGetValue(item.RestaurantOrderItemId.Value, out orderItem) ||
+                    orderItem.ProductId != item.Id || orderItem.Qty != item.Qty ||
+                    (item.Quantity.HasValue && item.Quantity != orderItem.Qty) ||
+                    item.ProductVariantId.HasValue || item.PriceLevelId.HasValue)
+                    throw new TenantApiException(409, "RESTAURANT_ITEM_MISMATCH", "Item pembayaran tidak sesuai pesanan.");
+                restaurantItems.Remove(orderItem.Id);
+            }
+            else if (item.RestaurantOrderItemId.HasValue)
+                throw new TenantApiException(422, "RESTAURANT_CHECKOUT_INVALID", "Referensi item restoran tanpa pesanan.");
+            var lineKey = orderItem?.Id.ToString("N") ?? item.LineKey ?? Guid.NewGuid().ToString("N");
             if (lineKey.Length > 64 || !Guid.TryParse(lineKey, out var parsedLineKey) || !lineKeys.Add(parsedLineKey))
                 throw new InvalidOperationException("Line key transaksi tidak valid atau duplikat.");
             var resolved = await retailSaleResolver.ResolveAsync(
@@ -205,7 +255,14 @@ public sealed class TransactionService(
                 throw new InvalidOperationException("Harga acuan quote tidak sesuai harga server.");
             var effectivePrice = resolved.UnitPrice;
             var priceSource = resolved.PriceLevelId.HasValue ? "tier" : "base";
-            if (item.PriceAdjustmentId is { } adjustmentId)
+            if (orderItem is not null)
+            {
+                effectivePrice = orderItem.HargaJual;
+                referencePrice = effectivePrice;
+                ValidateMoney("harga snapshot pesanan", item.HargaJual, effectivePrice);
+                priceSource = "restaurant";
+            }
+            else if (item.PriceAdjustmentId is { } adjustmentId)
             {
                 if (request.SourceQuoteId is null || request.SourceQuoteVersion is null ||
                     !string.Equals(item.PriceSource, "override", StringComparison.Ordinal))
@@ -232,8 +289,9 @@ public sealed class TransactionService(
 
             resolvedItems.Add(new ResolvedTransactionItem(
                 resolved.Product, resolved.Variant, resolved.LegacyQty, resolved.Quantity,
-                resolved.BasePrice, effectivePrice, resolved.PriceLevelId, resolved.PriceLevelName,
-                effectiveSubtotal, item.Note?.Trim() ?? string.Empty, lineKey,
+                orderItem is null ? resolved.BasePrice : Money(orderItem.HargaJual - RestaurantModifiers.Snapshot(orderItem.ModifiersJson).Sum(x => x.Price)),
+                effectivePrice, orderItem is null ? resolved.PriceLevelId : null, orderItem is null ? resolved.PriceLevelName : string.Empty,
+                effectiveSubtotal, orderItem is not null ? RestaurantItemNote(orderItem) : item.Note?.Trim() ?? string.Empty, lineKey,
                 referencePrice, priceSource, item.PriceAdjustmentId));
         }
 
@@ -494,6 +552,21 @@ public sealed class TransactionService(
             customer.TotalTransaksi++;
         }
 
+        if (restaurant is not null)
+        {
+            restaurant.TransactionId = entity.Id;
+            restaurant.Status = RestaurantConstants.OrderClosed;
+            restaurant.ClosedAt = DateTime.UtcNow;
+            restaurant.UpdatedAt = restaurant.ClosedAt.Value;
+            restaurant.Version++;
+            db.TenantAuditEvents.Add(new TenantAuditEvent
+            {
+                TenantId = entity.TenantId, ActorUserId = currentUser.UserId,
+                EventType = "RESTAURANT_ORDER_CLOSED",
+                Metadata = JsonSerializer.Serialize(new { orderId = restaurant.Id, transactionId = entity.Id,
+                    orderNumber = restaurant.OrderNumber, transactionNo = entity.NoTrx })
+            });
+        }
         await db.SaveChangesAsync(
             cancellationToken);
 
@@ -504,6 +577,13 @@ public sealed class TransactionService(
             entity.Id,
             entity.OutletId ?? throw new InvalidOperationException("Transaksi belum memiliki outlet."),
             cancellationToken);
+    }
+
+    private static string RestaurantItemNote(RestaurantOrderItem item)
+    {
+        var modifiers = RestaurantModifiers.Snapshot(item.ModifiersJson);
+        return string.Join(" · ", new[] { item.Note ?? "" }.Concat(modifiers.Select(x => $"{x.Group}: {x.Label}"))
+            .Where(x => !string.IsNullOrWhiteSpace(x)));
     }
 
     private static decimal Money(

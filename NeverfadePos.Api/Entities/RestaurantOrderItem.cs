@@ -9,6 +9,7 @@ public sealed class RestaurantOrderItem : BaseEntity
 
     public string Nama { get; set; } = string.Empty;
     public decimal HargaJual { get; set; }
+    public string? ModifiersJson { get; set; }
     public int Qty { get; set; }
     public string? Note { get; set; }
     public string KitchenStatus { get; set; } =

@@ -1323,6 +1323,8 @@ namespace NeverfadePos.Api.Migrations
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");
 
+                    b.Property<string>("RestaurantModifiersJson").HasColumnType("text");
+
                     b.HasKey("Id");
 
                     b.HasIndex("TenantId");
@@ -1625,6 +1627,8 @@ namespace NeverfadePos.Api.Migrations
 
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ModifiersJson").HasColumnType("text");
 
                     b.HasKey("Id");
 

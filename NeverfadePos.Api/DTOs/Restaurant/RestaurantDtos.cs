@@ -39,6 +39,7 @@ public sealed class UpsertRestaurantTableRequestDto
 
 public sealed class RestaurantOrderItemDto
 {
+    public List<RestaurantModifierSnapshot> Modifiers { get; set; } = [];
     public Guid Id { get; set; }
     public Guid ProductId { get; set; }
     public string Nama { get; set; } = string.Empty;
@@ -85,6 +86,8 @@ public sealed class OpenRestaurantOrderRequestDto
 
 public sealed class AddRestaurantOrderItemRequestDto
 {
+    [MaxLength(12)] public List<Guid> ModifierOptionIds { get; set; } = [];
+    public string? ModifierCatalogVersion { get; set; }
     public Guid ProductId { get; set; }
 
     [Range(1, 999)]

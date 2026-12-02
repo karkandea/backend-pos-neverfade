@@ -286,14 +286,21 @@ public sealed class RestaurantService(
                 $"Stok {product.Nama} tidak mencukupi.");
         }
 
+        var modifiers = RestaurantModifiers.Select(product.RestaurantModifiersJson, request.ModifierOptionIds, request.ModifierCatalogVersion);
+        var snapshot = modifiers.Count == 0 ? null : JsonSerializer.Serialize(modifiers);
+        var price = Money(product.HargaJual + modifiers.Sum(x => x.Price));
         var note = CleanNote(request.Note);
+        if (modifiers.Count > 0 && (note.Length + modifiers.Sum(x => x.Group.Length + x.Label.Length + 5)) > 470)
+            throw new TenantApiException(422, "RESTAURANT_NOTE_TOO_LONG", "Catatan dan pilihan modifier terlalu panjang.");
+
         var draft = await db.RestaurantOrderItems
-            .SingleOrDefaultAsync(
+            .FirstOrDefaultAsync(
                 x =>
                     x.RestaurantOrderId == orderId &&
                     x.ProductId == product.Id &&
                     x.KitchenStatus == RestaurantConstants.KitchenDraft &&
-                    (x.Note ?? string.Empty) == note,
+                    (x.Note ?? string.Empty) == note && x.HargaJual == price &&
+                    x.ModifiersJson == snapshot,
                 cancellationToken);
 
         if (draft is not null)
@@ -318,7 +325,8 @@ public sealed class RestaurantService(
                 RestaurantOrderId = orderId,
                 ProductId = product.Id,
                 Nama = product.Nama,
-                HargaJual = Money(product.HargaJual),
+                HargaJual = price,
+                ModifiersJson = snapshot,
                 Qty = request.Qty,
                 Note = note,
                 KitchenStatus = RestaurantConstants.KitchenDraft,
@@ -372,7 +380,11 @@ public sealed class RestaurantService(
         }
 
         item.Qty = request.Qty;
-        item.Note = CleanNote(request.Note);
+        var note = CleanNote(request.Note);
+        var modifiers = RestaurantModifiers.Snapshot(item.ModifiersJson);
+        if (modifiers.Count > 0 && note.Length + modifiers.Sum(x => x.Group.Length + x.Label.Length + 5) > 470)
+            throw new TenantApiException(422, "RESTAURANT_NOTE_TOO_LONG", "Catatan dan pilihan modifier terlalu panjang.");
+        item.Note = note;
         item.UpdatedAt = DateTime.UtcNow;
         order.UpdatedAt = item.UpdatedAt;
         order.Version++;
@@ -555,6 +567,9 @@ public sealed class RestaurantService(
                 "Pesanan tidak memiliki item yang dapat dibayar.");
         }
 
+        if (activeItems.Any(x => x.ModifiersJson != null))
+            throw Conflict("RESTAURANT_ATOMIC_CHECKOUT_REQUIRED", "Pesanan dengan modifier harus dibayar melalui checkout restoran.");
+
         var orderGroups = activeItems
             .GroupBy(x => x.ProductId)
             .ToDictionary(
@@ -629,7 +644,9 @@ public sealed class RestaurantService(
             .AsNoTracking()
             .Include(x => x.Table)
             .Include(x => x.Items)
-            .Where(x => x.Status == RestaurantConstants.OrderOpen && x.OutletId == RequireOutletId())
+            .Where(x => x.Status != RestaurantConstants.OrderCancelled && x.OutletId == RequireOutletId() &&
+                x.Items.Any(i => i.KitchenStatus == RestaurantConstants.KitchenQueued ||
+                    i.KitchenStatus == RestaurantConstants.KitchenPreparing || i.KitchenStatus == RestaurantConstants.KitchenReady))
             .OrderBy(x => x.CreatedAt)
             .ToListAsync(cancellationToken);
 
@@ -676,7 +693,7 @@ public sealed class RestaurantService(
                 x.RestaurantOrder!.OutletId == RequireOutletId(), cancellationToken)
             ?? throw new KeyNotFoundException("Item dapur tidak ditemukan.");
 
-        if (item.RestaurantOrder?.Status != RestaurantConstants.OrderOpen)
+        if (item.RestaurantOrder is null || item.RestaurantOrder.Status == RestaurantConstants.OrderCancelled)
         {
             throw Conflict(
                 "RESTAURANT_ORDER_NOT_OPEN",
@@ -902,6 +919,7 @@ public sealed class RestaurantService(
             Qty = item.Qty,
             Subtotal = Money(item.HargaJual * item.Qty),
             Note = item.Note ?? string.Empty,
+            Modifiers = RestaurantModifiers.Snapshot(item.ModifiersJson),
             KitchenStatus = item.KitchenStatus,
             CreatedAt = item.CreatedAt,
             QueuedAt = item.QueuedAt,

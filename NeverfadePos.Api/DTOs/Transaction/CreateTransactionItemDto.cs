@@ -5,6 +5,7 @@ namespace NeverfadePos.Api.DTOs.Transaction;
 public sealed class CreateTransactionItemDto
 {
     public Guid Id { get; set; }
+    public Guid? RestaurantOrderItemId { get; set; }
 
     [Required]
     [MaxLength(200)]

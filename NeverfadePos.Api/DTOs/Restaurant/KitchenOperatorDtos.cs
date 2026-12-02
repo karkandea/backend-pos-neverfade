@@ -28,6 +28,7 @@ public sealed class KitchenOperatorItemDto
     public string Nama { get; set; } = string.Empty;
     public int Qty { get; set; }
     public string Note { get; set; } = string.Empty;
+    public List<string> Modifiers { get; set; } = [];
     public string KitchenStatus { get; set; } = string.Empty;
     public DateTime CreatedAt { get; set; }
     public DateTime? QueuedAt { get; set; }
@@ -38,7 +39,7 @@ public sealed class KitchenOperatorItemDto
     public static KitchenOperatorItemDto From(RestaurantOrderItemDto item) => new()
     {
         Id = item.Id, ProductId = item.ProductId, Nama = item.Nama,
-        Qty = item.Qty, Note = item.Note, KitchenStatus = item.KitchenStatus,
+        Qty = item.Qty, Note = item.Note, Modifiers = item.Modifiers.Select(x => $"{x.Group}: {x.Label}").ToList(), KitchenStatus = item.KitchenStatus,
         CreatedAt = item.CreatedAt, QueuedAt = item.QueuedAt,
         PreparingAt = item.PreparingAt, ReadyAt = item.ReadyAt, ServedAt = item.ServedAt
     };
