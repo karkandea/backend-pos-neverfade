@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -36,6 +37,14 @@ public sealed class ReceiveStockTransfer
     [MaxLength(200)] public string? DiscrepancyReason { get; set; }
     [Required] public List<ReceiveStockLine> Lines { get; set; } = [];
 }
+
+public sealed class ReconcileStockTransferLine
+{
+    [Required, Range(0, int.MaxValue)] public int? RecoveredQuantity { get; set; }
+    [Required, MaxLength(200)] public string Reason { get; set; } = "";
+}
+public sealed record StockTransferResolution(Guid LineId, int RecoveredQuantity, int LostQuantity,
+    string Reason, Guid ResolvedBy, DateTime ResolvedAt);
 
 [ApiController]
 [Authorize(Roles = "owner,admin")]
@@ -174,6 +183,78 @@ public sealed class StockTransfersController(AppDbContext db, CurrentUser actor,
         await db.SaveChangesAsync(ct);
         if (transaction is not null) await transaction.CommitAsync(ct);
         return Ok(transfer);
+    }
+
+    private static string ResolutionKey(Guid lineId) => $"STOCK_TRANSFER_RESOLUTION_{lineId:N}";
+
+    [HttpGet("{id:guid}/reconciliation")]
+    public async Task<IActionResult> Reconciliation(Guid id, CancellationToken ct)
+    {
+        var transfer = await db.StockTransfers.AsNoTracking().Include(x => x.Lines)
+            .SingleOrDefaultAsync(x => x.Id == id && (x.SourceOutletId == OutletId || x.DestinationOutletId == OutletId), ct)
+            ?? throw new TenantApiException(404, "TRANSFER_NOT_FOUND", "Transfer tidak ditemukan untuk outlet ini.");
+        var keys = transfer.Lines.Select(x => ResolutionKey(x.Id)).ToArray();
+        var events = await db.TenantAuditEvents.AsNoTracking().Where(x => keys.Contains(x.EventType)).ToListAsync(ct);
+        var resolutions = events.Select(x => JsonSerializer.Deserialize<StockTransferResolution>(x.Metadata!)!).ToList();
+        return Ok(new { canReconcile = actor.Role == "owner" && transfer.DestinationOutletId == OutletId,
+            resolutions });
+    }
+
+    [HttpPost("{id:guid}/reconciliation/{lineId:guid}")]
+    [Authorize(Roles = "owner")]
+    [RequireRecentSharedDeviceReauth]
+    public async Task<IActionResult> Reconcile(Guid id, Guid lineId, ReconcileStockTransferLine req, CancellationToken ct)
+    {
+        var reason = req.Reason?.Trim() ?? "";
+        if (!req.RecoveredQuantity.HasValue || req.RecoveredQuantity.Value < 0 || string.IsNullOrWhiteSpace(reason))
+            throw Invalid("TRANSFER_RESOLUTION_INVALID", "Jumlah ditemukan dan alasan wajib diisi.");
+        await using var tx = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync(ct) : null;
+        await TenantStockLock.AcquireAsync(db, TenantId, ct);
+        var transfer = await db.StockTransfers.Include(x => x.Lines)
+            .SingleOrDefaultAsync(x => x.Id == id && x.DestinationOutletId == OutletId, ct)
+            ?? throw new TenantApiException(404, "TRANSFER_NOT_FOUND", "Transfer tidak ditemukan untuk outlet ini.");
+        var line = transfer.Lines.SingleOrDefault(x => x.Id == lineId);
+        if (transfer.Status != "received_with_discrepancy" || line is null || !line.ReceivedQuantity.HasValue)
+            throw Conflict("TRANSFER_NO_SHORTAGE", "Tidak ada selisih yang dapat direkonsiliasi.");
+        var shortage = line.SentQuantity - line.ReceivedQuantity.Value;
+        var recovered = req.RecoveredQuantity.Value;
+        if (shortage <= 0 || recovered > shortage)
+            throw Invalid("TRANSFER_RESOLUTION_INVALID", "Jumlah ditemukan tidak boleh melebihi selisih.");
+        var key = ResolutionKey(lineId);
+        var previous = await db.TenantAuditEvents.AsNoTracking().SingleOrDefaultAsync(x => x.EventType == key, ct);
+        if (previous is not null)
+        {
+            var prior = JsonSerializer.Deserialize<StockTransferResolution>(previous.Metadata!)!;
+            if (prior.RecoveredQuantity != recovered || prior.Reason != reason || prior.ResolvedBy != ActorId)
+                throw Conflict("TRANSFER_RESOLUTION_EXISTS", "Keputusan selisih sudah dicatat dan tidak dapat diubah.");
+            return Ok(prior);
+        }
+        if (recovered > 0)
+        {
+            var product = await db.Products.SingleOrDefaultAsync(x => x.Id == line.ProductId && x.Active && x.TracksStock, ct)
+                ?? throw Conflict("TRANSFER_SKU_INACTIVE", "SKU harus aktif untuk penerimaan susulan.");
+            var variant = line.ProductVariantId.HasValue
+                ? await db.ProductVariants.SingleOrDefaultAsync(x => x.Id == line.ProductVariantId &&
+                    x.ProductId == product.Id && x.Active, ct) : null;
+            if (line.ProductVariantId.HasValue && variant is null ||
+                variant is null && await db.ProductVariants.AnyAsync(x => x.ProductId == product.Id, ct))
+                throw Conflict("TRANSFER_SKU_INVALID", "SKU transfer tidak lagi sesuai.");
+            var balances = await db.StockBalances.AsNoTracking().Where(x => x.ProductId == product.Id).ToListAsync(ct);
+            if (balances.Any(x => x.LotId != null) || balances.Sum(x => x.OnHand) != product.Stok ||
+                variant is not null && balances.Where(x => x.ProductVariantId == variant.Id).Sum(x => x.OnHand) != variant.Stok)
+                throw Conflict("TRANSFER_ALLOCATION_REQUIRED", "Rekonsiliasi alokasi stok terlebih dahulu.");
+            await stock.AdjustAsync(product, variant, recovered, "transfer_masuk",
+                $"Susulan {transfer.Id}: {reason}", actor.Username ?? "", ct);
+        }
+        var result = new StockTransferResolution(lineId, recovered, shortage - recovered, reason, ActorId, DateTime.UtcNow);
+        db.TenantAuditEvents.Add(new TenantAuditEvent
+        {
+            TenantId = TenantId, ActorUserId = ActorId, EventType = key,
+            Metadata = JsonSerializer.Serialize(result)
+        });
+        await db.SaveChangesAsync(ct);
+        if (tx is not null) await tx.CommitAsync(ct);
+        return Ok(result);
     }
 
     private void EnsureEnabled()

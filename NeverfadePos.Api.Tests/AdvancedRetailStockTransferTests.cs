@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -83,5 +84,42 @@ public sealed partial class AdvancedRetailApiTests
         Assert.Equal(2, (await receiver.GetFromJsonAsync<ProductDto>($"/api/products/{product.Id}"))!.Stok);
         Assert.Single((await main.GetFromJsonAsync<List<StockTransfer>>("/api/stock-transfers"))!);
         Assert.Single((await receiver.GetFromJsonAsync<List<StockTransfer>>("/api/stock-transfers"))!);
+
+        var resolutionRoot = $"/api/stock-transfers/{transfer.Id}/reconciliation";
+        var resolutionPath = resolutionRoot + "/" + transfer.Lines[0].Id;
+        var recovered = new { recoveredQuantity = 1, reason = "Barang susulan dihitung fisik" };
+        Assert.Equal(HttpStatusCode.NotFound, (await main.PostAsJsonAsync(resolutionPath, recovered)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await cashier.PostAsJsonAsync(resolutionPath, recovered)).StatusCode);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await receiver.PostAsJsonAsync(resolutionPath,
+            new { recoveredQuantity = 2, reason = "Melebihi selisih" })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await receiver.PostAsJsonAsync(resolutionPath, recovered)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await receiver.PostAsJsonAsync(resolutionPath, recovered)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await receiver.PostAsJsonAsync(resolutionPath,
+            new { recoveredQuantity = 0, reason = "Keputusan berbeda" })).StatusCode);
+        Assert.Equal(3, (await receiver.GetFromJsonAsync<ProductDto>($"/api/products/{product.Id}"))!.Stok);
+        Assert.Equal(2, (await main.GetFromJsonAsync<ProductDto>($"/api/products/{product.Id}"))!.Stok);
+        var audit = await main.GetFromJsonAsync<JsonElement>(resolutionRoot);
+        var resolution = Assert.Single(audit.GetProperty("resolutions").EnumerateArray());
+        Assert.Equal(1, resolution.GetProperty("recoveredQuantity").GetInt32());
+        Assert.Equal(0, resolution.GetProperty("lostQuantity").GetInt32());
+        Assert.Equal(2, Assert.Single((await receiver.GetFromJsonAsync<List<StockTransfer>>("/api/stock-transfers"))!)
+            .Lines[0].ReceivedQuantity); // Original physical receipt remains immutable.
+
+        var sentAgain = await main.PostAsJsonAsync("/api/stock-transfers", new
+        {
+            requestId = Guid.NewGuid(), sourceOutletId = origin.Id, destinationOutletId = branch.Id,
+            reason = "Loss fixture", lines = new[] { new { productId = product.Id, quantity = 1 } }
+        });
+        Assert.Equal(HttpStatusCode.OK, sentAgain.StatusCode);
+        var second = (await sentAgain.Content.ReadFromJsonAsync<StockTransfer>())!;
+        Assert.Equal(HttpStatusCode.OK, (await receiver.PostAsJsonAsync($"/api/stock-transfers/{second.Id}/receive",
+            new { lines = new[] { new { lineId = second.Lines[0].Id, quantity = 0 } }, discrepancyReason = "Tidak tiba" })).StatusCode);
+        var lostPath = $"/api/stock-transfers/{second.Id}/reconciliation/{second.Lines[0].Id}";
+        var lost = await receiver.PostAsJsonAsync(lostPath, new { recoveredQuantity = 0, reason = "Hilang setelah pemeriksaan" });
+        Assert.Equal(HttpStatusCode.OK, lost.StatusCode);
+        Assert.Equal(1, (await lost.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("lostQuantity").GetInt32());
+        Assert.Equal(3, (await receiver.GetFromJsonAsync<ProductDto>($"/api/products/{product.Id}"))!.Stok);
+        Assert.Equal(1, (await main.GetFromJsonAsync<ProductDto>($"/api/products/{product.Id}"))!.Stok);
+
     }
 }
