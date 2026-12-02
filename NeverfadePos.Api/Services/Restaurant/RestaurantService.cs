@@ -6,13 +6,15 @@ using NeverfadePos.Api.Data;
 using NeverfadePos.Api.DTOs.Restaurant;
 using NeverfadePos.Api.Entities;
 using NeverfadePos.Api.Services.Outlet;
+using NeverfadePos.Api.Services.Sales;
+using NeverfadePos.Api.Services.Stock;
 
 namespace NeverfadePos.Api.Services.Restaurant;
 
 public sealed class RestaurantService(
     AppDbContext db,
     CurrentUser currentUser,
-    IOutletExecutionContext outletContext)
+    IOutletExecutionContext outletContext, IStockBalanceService stock)
     : IRestaurantService
 {
     public async Task<IReadOnlyList<RestaurantTableDto>> GetTablesAsync(
@@ -49,6 +51,9 @@ public sealed class RestaurantService(
         CancellationToken cancellationToken = default)
     {
         var (tenantId, _) = RequireAdmin();
+        await using var tx = db.Database.IsRelational() && db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        await TenantStockLock.AcquireAsync(db, currentUser.TenantId ?? throw new UnauthorizedAccessException(), cancellationToken);
         var input = NormalizeTable(request);
 
         if (await db.RestaurantTables.AnyAsync(
@@ -74,6 +79,7 @@ public sealed class RestaurantService(
 
         db.RestaurantTables.Add(table);
         await db.SaveChangesAsync(cancellationToken);
+        if (tx is not null) await tx.CommitAsync(cancellationToken);
 
         return MapTable(table, null);
     }
@@ -84,6 +90,9 @@ public sealed class RestaurantService(
         CancellationToken cancellationToken = default)
     {
         RequireAdmin();
+        await using var tx = db.Database.IsRelational() && db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        await TenantStockLock.AcquireAsync(db, currentUser.TenantId ?? throw new UnauthorizedAccessException(), cancellationToken);
         var input = NormalizeTable(request);
 
         var table = await db.RestaurantTables
@@ -123,6 +132,7 @@ public sealed class RestaurantService(
         table.UpdatedAt = DateTime.UtcNow;
 
         await db.SaveChangesAsync(cancellationToken);
+        if (tx is not null) await tx.CommitAsync(cancellationToken);
         return MapTable(table, null);
     }
 
@@ -161,6 +171,9 @@ public sealed class RestaurantService(
         CancellationToken cancellationToken = default)
     {
         var (tenantId, userId) = RequireUser();
+        await using var tx = db.Database.IsRelational() && db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        await TenantStockLock.AcquireAsync(db, currentUser.TenantId ?? throw new UnauthorizedAccessException(), cancellationToken);
 
         var table = await db.RestaurantTables
             .SingleOrDefaultAsync(
@@ -189,11 +202,14 @@ public sealed class RestaurantService(
             return MapOrder(existing);
         }
 
+        if (request.GuestCount is int guests && (guests < 1 || guests > table.Capacity))
+            throw Conflict("RESTAURANT_GUEST_CAPACITY", "Jumlah tamu melebihi kapasitas meja.");
         var now = DateTime.UtcNow;
         var order = new RestaurantOrder
         {
             TenantId = tenantId,
             TableId = table.Id,
+            GuestCount = request.GuestCount,
             OpenedByUserId = userId,
             OrderNumber = GenerateOrderNumber(now),
             Status = RestaurantConstants.OrderOpen,
@@ -203,29 +219,8 @@ public sealed class RestaurantService(
 
         db.RestaurantOrders.Add(order);
 
-        try
-        {
-            await db.SaveChangesAsync(cancellationToken);
-        }
-        catch (DbUpdateException)
-        {
-            var concurrent = await db.RestaurantOrders
-                .AsNoTracking()
-                .Include(x => x.Table)
-                .Include(x => x.Items)
-                .SingleOrDefaultAsync(
-                    x =>
-                        x.TableId == table.Id &&
-                        x.Status == RestaurantConstants.OrderOpen,
-                    cancellationToken);
-
-            if (concurrent is not null)
-            {
-                return MapOrder(concurrent);
-            }
-
-            throw;
-        }
+        await db.SaveChangesAsync(cancellationToken);
+        if (tx is not null) await tx.CommitAsync(cancellationToken);
 
         return MapOrder(order);
     }
@@ -233,29 +228,20 @@ public sealed class RestaurantService(
     public async Task<RestaurantOrderDto> AddItemAsync(
         Guid orderId,
         AddRestaurantOrderItemRequestDto request,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, long? expectedVersion = null)
     {
         var (tenantId, _) = RequireUser();
+        await using var tx = db.Database.IsRelational() && db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        await TenantStockLock.AcquireAsync(db, currentUser.TenantId ?? throw new UnauthorizedAccessException(), cancellationToken);
 
-        var orderExists = await db.RestaurantOrders
-            .AsNoTracking()
-            .AnyAsync(
-                x =>
-                    x.Id == orderId &&
-                    x.Table!.OutletId == RequireOutletId() &&
-                    x.Status == RestaurantConstants.OrderOpen,
-                cancellationToken);
-
-        if (!orderExists)
-        {
-            throw new KeyNotFoundException(
-                "Pesanan meja aktif tidak ditemukan.");
-        }
+        var order = await LoadOpenOrderAsync(orderId, cancellationToken);
+        EnsureVersion(order, expectedVersion);
 
         var product = await db.Products
             .AsNoTracking()
             .SingleOrDefaultAsync(
-                x => x.Id == request.ProductId,
+                x => x.Id == request.ProductId && x.Active,
                 cancellationToken)
             ?? throw new KeyNotFoundException("Produk tidak ditemukan.");
 
@@ -267,7 +253,10 @@ public sealed class RestaurantService(
                 "Jumlah item harus lebih dari 0.");
         }
 
-        if (request.Qty > product.Stok)
+        var available = await stock.GetProductAvailableUnitsAsync(product.Id, cancellationToken);
+        var alreadyOrdered = order.Items.Where(x => x.ProductId == product.Id &&
+            x.KitchenStatus != RestaurantConstants.KitchenCancelled).Sum(x => x.Qty);
+        if (product.TracksStock && (long)alreadyOrdered + request.Qty > available)
         {
             throw Conflict(
                 "RESTAURANT_STOCK_INSUFFICIENT",
@@ -288,7 +277,7 @@ public sealed class RestaurantService(
         {
             var nextQty = draft.Qty + request.Qty;
 
-            if (nextQty > product.Stok)
+            if (nextQty > 999)
             {
                 throw Conflict(
                     "RESTAURANT_STOCK_INSUFFICIENT",
@@ -314,7 +303,10 @@ public sealed class RestaurantService(
             });
         }
 
+        order.UpdatedAt = DateTime.UtcNow;
+        order.Version++;
         await db.SaveChangesAsync(cancellationToken);
+        if (tx is not null) await tx.CommitAsync(cancellationToken);
 
         return await GetOrderAsync(
             orderId,
@@ -325,10 +317,14 @@ public sealed class RestaurantService(
         Guid orderId,
         Guid itemId,
         UpdateRestaurantOrderItemRequestDto request,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, long? expectedVersion = null)
     {
         RequireUser();
+        await using var tx = db.Database.IsRelational() && db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        await TenantStockLock.AcquireAsync(db, currentUser.TenantId ?? throw new UnauthorizedAccessException(), cancellationToken);
         var order = await LoadOpenOrderAsync(orderId, cancellationToken);
+        EnsureVersion(order, expectedVersion);
 
         var item = order.Items.SingleOrDefault(x => x.Id == itemId)
             ?? throw new KeyNotFoundException("Item pesanan tidak ditemukan.");
@@ -341,7 +337,11 @@ public sealed class RestaurantService(
                 cancellationToken)
             ?? throw new KeyNotFoundException("Produk tidak ditemukan.");
 
-        if (request.Qty <= 0 || request.Qty > product.Stok)
+        var available = await stock.GetProductAvailableUnitsAsync(product.Id, cancellationToken);
+        var otherQty = order.Items.Where(x => x.ProductId == product.Id && x.Id != item.Id &&
+            x.KitchenStatus != RestaurantConstants.KitchenCancelled).Sum(x => x.Qty);
+        if (!product.Active || request.Qty <= 0 || request.Qty > 999 ||
+            product.TracksStock && (long)otherQty + request.Qty > available)
         {
             throw Conflict(
                 "RESTAURANT_STOCK_INSUFFICIENT",
@@ -352,18 +352,24 @@ public sealed class RestaurantService(
         item.Note = CleanNote(request.Note);
         item.UpdatedAt = DateTime.UtcNow;
         order.UpdatedAt = item.UpdatedAt;
+        order.Version++;
 
         await db.SaveChangesAsync(cancellationToken);
+        if (tx is not null) await tx.CommitAsync(cancellationToken);
         return MapOrder(order);
     }
 
     public async Task<RestaurantOrderDto> RemoveDraftItemAsync(
         Guid orderId,
         Guid itemId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, long? expectedVersion = null)
     {
         RequireUser();
+        await using var tx = db.Database.IsRelational() && db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        await TenantStockLock.AcquireAsync(db, currentUser.TenantId ?? throw new UnauthorizedAccessException(), cancellationToken);
         var order = await LoadOpenOrderAsync(orderId, cancellationToken);
+        EnsureVersion(order, expectedVersion);
 
         var item = order.Items.SingleOrDefault(x => x.Id == itemId)
             ?? throw new KeyNotFoundException("Item pesanan tidak ditemukan.");
@@ -372,16 +378,21 @@ public sealed class RestaurantService(
 
         db.RestaurantOrderItems.Remove(item);
         order.UpdatedAt = DateTime.UtcNow;
+        order.Version++;
 
         await db.SaveChangesAsync(cancellationToken);
+        if (tx is not null) await tx.CommitAsync(cancellationToken);
         return MapOrder(order);
     }
 
     public async Task<RestaurantOrderDto> SendToKitchenAsync(
         Guid orderId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, long? expectedVersion = null)
     {
         RequireUser();
+        await using var tx = db.Database.IsRelational() && db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        await TenantStockLock.AcquireAsync(db, currentUser.TenantId ?? throw new UnauthorizedAccessException(), cancellationToken);
         var order = await LoadOpenOrderAsync(orderId, cancellationToken);
         var draftItems = order.Items
             .Where(x => x.KitchenStatus == RestaurantConstants.KitchenDraft)
@@ -392,6 +403,7 @@ public sealed class RestaurantService(
             return MapOrder(order);
         }
 
+        EnsureVersion(order, expectedVersion);
         var now = DateTime.UtcNow;
 
         foreach (var item in draftItems)
@@ -402,7 +414,9 @@ public sealed class RestaurantService(
         }
 
         order.UpdatedAt = now;
+        order.Version++;
         await db.SaveChangesAsync(cancellationToken);
+        if (tx is not null) await tx.CommitAsync(cancellationToken);
 
         return MapOrder(order);
     }
@@ -410,10 +424,14 @@ public sealed class RestaurantService(
     public async Task<RestaurantOrderDto> CancelOrderAsync(
         Guid orderId,
         CancelRestaurantOrderRequestDto request,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, long? expectedVersion = null)
     {
         var (tenantId, userId) = RequireAdmin();
+        await using var tx = db.Database.IsRelational() && db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        await TenantStockLock.AcquireAsync(db, currentUser.TenantId ?? throw new UnauthorizedAccessException(), cancellationToken);
         var order = await LoadOpenOrderAsync(orderId, cancellationToken);
+        EnsureVersion(order, expectedVersion);
         var reason = RequiredText(
             request.Reason,
             3,
@@ -425,6 +443,7 @@ public sealed class RestaurantService(
         order.CancellationReason = reason;
         order.CancelledAt = now;
         order.UpdatedAt = now;
+        order.Version++;
 
         foreach (var item in order.Items.Where(
             x => x.KitchenStatus != RestaurantConstants.KitchenServed))
@@ -448,6 +467,7 @@ public sealed class RestaurantService(
         });
 
         await db.SaveChangesAsync(cancellationToken);
+        if (tx is not null) await tx.CommitAsync(cancellationToken);
         return MapOrder(order);
     }
 
@@ -457,6 +477,9 @@ public sealed class RestaurantService(
         CancellationToken cancellationToken = default)
     {
         var (tenantId, userId) = RequireUser();
+        await using var tx = db.Database.IsRelational() && db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        await TenantStockLock.AcquireAsync(db, currentUser.TenantId ?? throw new UnauthorizedAccessException(), cancellationToken);
 
         var order = await LoadOrderAsync(
             orderId,
@@ -553,6 +576,7 @@ public sealed class RestaurantService(
         order.Status = RestaurantConstants.OrderClosed;
         order.ClosedAt = now;
         order.UpdatedAt = now;
+        order.Version++;
 
         db.TenantAuditEvents.Add(new TenantAuditEvent
         {
@@ -569,6 +593,7 @@ public sealed class RestaurantService(
         });
 
         await db.SaveChangesAsync(cancellationToken);
+        if (tx is not null) await tx.CommitAsync(cancellationToken);
         return MapOrder(order);
     }
 
@@ -617,6 +642,9 @@ public sealed class RestaurantService(
         CancellationToken cancellationToken = default)
     {
         RequireKitchenUser();
+        await using var tx = db.Database.IsRelational() && db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        await TenantStockLock.AcquireAsync(db, currentUser.TenantId ?? throw new UnauthorizedAccessException(), cancellationToken);
 
         var item = await db.RestaurantOrderItems
             .Include(x => x.RestaurantOrder)
@@ -678,9 +706,11 @@ public sealed class RestaurantService(
         if (item.RestaurantOrder is not null)
         {
             item.RestaurantOrder.UpdatedAt = now;
+            item.RestaurantOrder.Version++;
         }
 
         await db.SaveChangesAsync(cancellationToken);
+        if (tx is not null) await tx.CommitAsync(cancellationToken);
         return MapItem(item);
     }
 
@@ -759,6 +789,12 @@ public sealed class RestaurantService(
         return identity;
     }
 
+    private static void EnsureVersion(RestaurantOrder order, long? expectedVersion)
+    {
+        if (expectedVersion.HasValue && order.Version != expectedVersion.Value)
+            throw Conflict("RESTAURANT_ORDER_STALE", "Pesanan telah berubah. Muat ulang sebelum melanjutkan.");
+    }
+
     private static void EnsureDraft(RestaurantOrderItem item)
     {
         if (item.KitchenStatus != RestaurantConstants.KitchenDraft)
@@ -788,6 +824,9 @@ public sealed class RestaurantService(
             Status = openOrder is null ? "available" : "occupied",
             OpenOrderId = openOrder?.Id,
             OpenOrderNumber = openOrder?.OrderNumber,
+            GuestCount = openOrder?.GuestCount,
+            OpenedAt = openOrder?.CreatedAt,
+            KitchenReadyItems = activeItems.Count(x => x.KitchenStatus == RestaurantConstants.KitchenReady),
             OpenOrderSubtotal = Money(
                 activeItems.Sum(x => x.HargaJual * x.Qty)),
             KitchenPendingItems = activeItems.Count(x =>
@@ -808,6 +847,8 @@ public sealed class RestaurantService(
         return new RestaurantOrderDto
         {
             Id = order.Id,
+            GuestCount = order.GuestCount,
+            Version = order.Version,
             OrderNumber = order.OrderNumber,
             TableId = order.TableId,
             TableCode = order.Table?.Code ?? string.Empty,

@@ -30,27 +30,27 @@ public interface IRestaurantService
     Task<RestaurantOrderDto> AddItemAsync(
         Guid orderId,
         AddRestaurantOrderItemRequestDto request,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default, long? expectedVersion = null);
 
     Task<RestaurantOrderDto> UpdateDraftItemAsync(
         Guid orderId,
         Guid itemId,
         UpdateRestaurantOrderItemRequestDto request,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default, long? expectedVersion = null);
 
     Task<RestaurantOrderDto> RemoveDraftItemAsync(
         Guid orderId,
         Guid itemId,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default, long? expectedVersion = null);
 
     Task<RestaurantOrderDto> SendToKitchenAsync(
         Guid orderId,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default, long? expectedVersion = null);
 
     Task<RestaurantOrderDto> CancelOrderAsync(
         Guid orderId,
         CancelRestaurantOrderRequestDto request,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default, long? expectedVersion = null);
 
     Task<RestaurantOrderDto> CloseOrderAsync(
         Guid orderId,

@@ -39,52 +39,57 @@ public sealed class RestaurantOrdersController(
     public async Task<ActionResult<RestaurantOrderDto>> AddItem(
         Guid orderId,
         AddRestaurantOrderItemRequestDto request,
+        [FromHeader(Name = "X-Order-Version")] long? expectedVersion,
         CancellationToken cancellationToken) =>
         Ok(await restaurantService.AddItemAsync(
             orderId,
             request,
-            cancellationToken));
+            cancellationToken, expectedVersion));
 
     [HttpPut("{orderId:guid}/items/{itemId:guid}")]
     public async Task<ActionResult<RestaurantOrderDto>> UpdateItem(
         Guid orderId,
         Guid itemId,
         UpdateRestaurantOrderItemRequestDto request,
+        [FromHeader(Name = "X-Order-Version")] long? expectedVersion,
         CancellationToken cancellationToken) =>
         Ok(await restaurantService.UpdateDraftItemAsync(
             orderId,
             itemId,
             request,
-            cancellationToken));
+            cancellationToken, expectedVersion));
 
     [HttpDelete("{orderId:guid}/items/{itemId:guid}")]
     public async Task<ActionResult<RestaurantOrderDto>> RemoveItem(
         Guid orderId,
         Guid itemId,
+        [FromHeader(Name = "X-Order-Version")] long? expectedVersion,
         CancellationToken cancellationToken) =>
         Ok(await restaurantService.RemoveDraftItemAsync(
             orderId,
             itemId,
-            cancellationToken));
+            cancellationToken, expectedVersion));
 
     [HttpPost("{orderId:guid}/send-to-kitchen")]
     public async Task<ActionResult<RestaurantOrderDto>> SendToKitchen(
         Guid orderId,
+        [FromHeader(Name = "X-Order-Version")] long? expectedVersion,
         CancellationToken cancellationToken) =>
         Ok(await restaurantService.SendToKitchenAsync(
             orderId,
-            cancellationToken));
+            cancellationToken, expectedVersion));
 
     [HttpPost("{orderId:guid}/cancel")]
     [Authorize(Roles = "owner,admin")]
     public async Task<ActionResult<RestaurantOrderDto>> Cancel(
         Guid orderId,
         CancelRestaurantOrderRequestDto request,
+        [FromHeader(Name = "X-Order-Version")] long? expectedVersion,
         CancellationToken cancellationToken) =>
         Ok(await restaurantService.CancelOrderAsync(
             orderId,
             request,
-            cancellationToken));
+            cancellationToken, expectedVersion));
 
     [HttpPost("{orderId:guid}/close")]
     public async Task<ActionResult<RestaurantOrderDto>> Close(

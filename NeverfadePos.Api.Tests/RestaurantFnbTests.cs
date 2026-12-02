@@ -33,6 +33,50 @@ public sealed class RestaurantFnbTests
     }
 
     [Fact]
+    public async Task S5_OrderSession_GuestCapacity_AndStaleDraftGuard()
+    {
+        await using var factory = new RestaurantApiFactory();
+        await EnableFoodBeverageAsync(factory);
+        var product = await SeedProductAsync(factory);
+        using var owner = await CreateTenantClientAsync(factory, "owner", "owner123");
+        using var waiter = await CreateTenantClientAsync(factory, "kasir", "kasir123");
+        var table = await CreateTableAsync(owner, "S5", "Meja S5");
+        var path = "/api/restaurant/orders";
+        Assert.Equal(HttpStatusCode.Conflict, (await waiter.PostAsJsonAsync(path,
+            new { tableId = table.Id, guestCount = table.Capacity + 1 })).StatusCode);
+        var response = await waiter.PostAsJsonAsync(path, new { tableId = table.Id, guestCount = 2 });
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var opened = (await response.Content.ReadFromJsonAsync<RestaurantOrderDto>())!;
+        Assert.Equal(2, opened.GuestCount);
+        var same = (await (await owner.PostAsJsonAsync(path,
+            new { tableId = table.Id, guestCount = 1 })).Content.ReadFromJsonAsync<RestaurantOrderDto>())!;
+        Assert.Equal(opened.Id, same.Id);
+        Assert.Equal(2, same.GuestCount);
+        var items = path + "/" + opened.Id + "/items";
+        waiter.DefaultRequestHeaders.Add("X-Order-Version", opened.Version.ToString());
+        var first = await waiter.PostAsJsonAsync(items, new { productId = product.Id, qty = 1 });
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        var changed = (await first.Content.ReadFromJsonAsync<RestaurantOrderDto>())!;
+        Assert.True(changed.Version > opened.Version);
+        var stale = await waiter.PostAsJsonAsync(items, new { productId = product.Id, qty = 1 });
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        Assert.Contains("RESTAURANT_ORDER_STALE", await stale.Content.ReadAsStringAsync());
+        waiter.DefaultRequestHeaders.Remove("X-Order-Version");
+        waiter.DefaultRequestHeaders.Add("X-Order-Version", changed.Version.ToString());
+        var sendPath = path + "/" + opened.Id + "/send-to-kitchen";
+        var sent = await waiter.PostAsync(sendPath, null);
+        Assert.Equal(HttpStatusCode.OK, sent.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await waiter.PostAsync(sendPath, null)).StatusCode);
+        var order = (await sent.Content.ReadFromJsonAsync<RestaurantOrderDto>())!;
+        owner.DefaultRequestHeaders.Add("X-Order-Version", order.Version.ToString());
+        Assert.Equal(HttpStatusCode.OK, (await owner.PostAsJsonAsync(items, new { productId = product.Id, qty = 1 })).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await waiter.PostAsync(sendPath, null)).StatusCode);
+        var current = await owner.GetFromJsonAsync<RestaurantOrderDto>(path + "/" + opened.Id);
+        Assert.Single(current!.Items.Where(x => x.KitchenStatus == RestaurantConstants.KitchenDraft));
+        Assert.Single(current.Items.Where(x => x.KitchenStatus == RestaurantConstants.KitchenQueued));
+    }
+
+    [Fact]
     public async Task FoodBeverage_TableOrderKitchenFlow_IsStrict()
     {
         await using var factory = new RestaurantApiFactory();

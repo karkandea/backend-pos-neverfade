@@ -15,6 +15,9 @@ public sealed class RestaurantTableDto
     public string? OpenOrderNumber { get; set; }
     public decimal OpenOrderSubtotal { get; set; }
     public int KitchenPendingItems { get; set; }
+    public int? GuestCount { get; set; }
+    public DateTime? OpenedAt { get; set; }
+    public int KitchenReadyItems { get; set; }
 }
 
 public sealed class UpsertRestaurantTableRequestDto
@@ -53,6 +56,8 @@ public sealed class RestaurantOrderItemDto
 
 public sealed class RestaurantOrderDto
 {
+    public int? GuestCount { get; set; }
+    public long Version { get; set; }
     public Guid Id { get; set; }
     public string OrderNumber { get; set; } = string.Empty;
     public Guid TableId { get; set; }
@@ -71,6 +76,7 @@ public sealed class RestaurantOrderDto
 
 public sealed class OpenRestaurantOrderRequestDto
 {
+    [Range(1, 100)] public int? GuestCount { get; set; }
     public Guid TableId { get; set; }
 }
 

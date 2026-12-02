@@ -1513,6 +1513,8 @@ namespace NeverfadePos.Api.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<int?>("GuestCount").HasColumnType("integer");
+
                     b.Property<Guid>("OpenedByUserId")
                         .HasColumnType("uuid");
 
@@ -1537,6 +1539,8 @@ namespace NeverfadePos.Api.Migrations
 
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<long>("Version").IsConcurrencyToken().HasColumnType("bigint");
 
                     b.HasKey("Id");
 

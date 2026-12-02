@@ -16,6 +16,7 @@ public sealed class RestaurantOrderConfiguration
                 "\"Status\" IN ('open', 'closed', 'cancelled')"));
 
         builder.HasKey(x => x.Id);
+        builder.Property(x => x.Version).IsConcurrencyToken();
         builder.HasIndex(x => new { x.TenantId, x.OrderNumber }).IsUnique();
         builder.HasIndex(x => new { x.TenantId, x.Status, x.CreatedAt });
         builder.HasIndex(x => x.TableId)
