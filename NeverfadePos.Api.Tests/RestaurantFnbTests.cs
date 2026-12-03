@@ -33,6 +33,54 @@ public sealed class RestaurantFnbTests
     }
 
     [Fact]
+    public async Task S6_MoveTable_PreservesSentItems_RejectsOccupiedTarget_AndReplays()
+    {
+        await using var factory = new RestaurantApiFactory();
+        await EnableFoodBeverageAsync(factory);
+        var product = await SeedProductAsync(factory);
+        using var owner = await CreateTenantClientAsync(factory, "owner", "owner123");
+        using var cashier = await CreateTenantClientAsync(factory, "kasir", "kasir123");
+        var source = await CreateTableAsync(owner, "S6-A", "Source");
+        var target = await CreateTableAsync(owner, "S6-B", "Target");
+        var occupied = await CreateTableAsync(owner, "S6-C", "Occupied");
+        await OpenOrderAsync(cashier, occupied.Id);
+        var order = await OpenOrderAsync(cashier, source.Id);
+        var root = $"/api/restaurant/orders/{order.Id}";
+        Assert.Equal(HttpStatusCode.OK,(await cashier.PostAsJsonAsync(root+"/items",
+            new {productId=product.Id,qty=2})).StatusCode);
+        var sent = await cashier.PostAsync(root+"/send-to-kitchen",null);
+        Assert.Equal(HttpStatusCode.OK,sent.StatusCode);
+        var before = (await sent.Content.ReadFromJsonAsync<RestaurantOrderDto>())!;
+        var move = new MoveRestaurantTableRequestDto {
+            SourceTableId=source.Id, TargetTableId=occupied.Id,
+            ExpectedVersion=before.Version,RequestId=Guid.NewGuid()
+        };
+        Assert.Equal(HttpStatusCode.Conflict,(await cashier.PostAsJsonAsync(root+"/move-table",move)).StatusCode);
+        move.TargetTableId=target.Id;
+        move.ExpectedVersion=before.Version-1;
+        Assert.Equal(HttpStatusCode.Conflict,(await cashier.PostAsJsonAsync(root+"/move-table",move)).StatusCode);
+        move.ExpectedVersion=before.Version;
+        var moved=await cashier.PostAsJsonAsync(root+"/move-table",move);
+        Assert.Equal(HttpStatusCode.OK,moved.StatusCode);
+        var after=(await moved.Content.ReadFromJsonAsync<RestaurantOrderDto>())!;
+        Assert.Equal(order.Id,after.Id);
+        Assert.Equal(target.Id,after.TableId);
+        Assert.Equal(before.Subtotal,after.Subtotal);
+        Assert.Equal(before.Items[0].Id,after.Items[0].Id);
+        Assert.Equal(before.Items[0].DispatchRevision,after.Items[0].DispatchRevision);
+        Assert.Equal(before.Items[0].QueuedAt,after.Items[0].QueuedAt);
+        var replay=await cashier.PostAsJsonAsync(root+"/move-table",move);
+        Assert.Equal(HttpStatusCode.OK,replay.StatusCode);
+        Assert.Equal(after.Version,(await replay.Content.ReadFromJsonAsync<RestaurantOrderDto>())!.Version);
+        var tables=(await cashier.GetFromJsonAsync<List<RestaurantTableDto>>("/api/restaurant/tables"))!;
+        Assert.Null(tables.Single(x=>x.Id==source.Id).OpenOrderId);
+        Assert.Equal(order.Id,tables.Single(x=>x.Id==target.Id).OpenOrderId);
+        var ticket=Assert.Single((await cashier.GetFromJsonAsync<List<KitchenQueueOrderDto>>("/api/restaurant/kitchen"))!);
+        Assert.Equal(target.Id,ticket.TableId);
+        Assert.Equal(before.Items[0].Id,Assert.Single(ticket.Items).Id);
+    }
+
+    [Fact]
     public async Task S5_KitchenStations_RouteImmutableLines_AndNumberIncrementalDispatch()
     {
         await using var factory = new RestaurantApiFactory();

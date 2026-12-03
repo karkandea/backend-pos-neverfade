@@ -149,3 +149,12 @@ public sealed class VoidRestaurantItemRequestDto
     [Range(1, long.MaxValue)]
     public long ExpectedVersion { get; set; }
 }
+
+public sealed class MoveRestaurantTableRequestDto
+{
+    public Guid SourceTableId { get; set; }
+    public Guid TargetTableId { get; set; }
+    [Range(1, long.MaxValue)]
+    public long ExpectedVersion { get; set; }
+    public Guid RequestId { get; set; }
+}

@@ -462,6 +462,62 @@ public sealed class RestaurantService(
         return MapOrder(order);
     }
 
+    private sealed record TableMoveReceipt(Guid OrderId, Guid SourceTableId, Guid TargetTableId,
+        Guid OutletId, long ExpectedVersion, Guid ActorId);
+
+    public async Task<RestaurantOrderDto> MoveTableAsync(Guid orderId, MoveRestaurantTableRequestDto request,
+        CancellationToken cancellationToken = default)
+    {
+        var (tenantId, actorId) = RequireUser();
+        if (request.RequestId == Guid.Empty || request.SourceTableId == Guid.Empty ||
+            request.TargetTableId == Guid.Empty || request.SourceTableId == request.TargetTableId ||
+            request.ExpectedVersion < 1)
+            throw new TenantApiException(422, "RESTAURANT_TABLE_MOVE_INVALID", "Pilih meja tujuan yang berbeda.");
+        await using var tx = db.Database.IsRelational() && db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        await TenantStockLock.AcquireAsync(db, tenantId, cancellationToken);
+        var order = await LoadOrderAsync(orderId, true, cancellationToken);
+        var key = $"RESTAURANT_MOVE_{request.RequestId:N}";
+        var receipt = new TableMoveReceipt(orderId, request.SourceTableId, request.TargetTableId,
+            RequireOutletId(), request.ExpectedVersion, actorId);
+        var prior = await db.TenantAuditEvents.AsNoTracking().SingleOrDefaultAsync(x => x.EventType == key, cancellationToken);
+        if (prior is not null)
+        {
+            if (JsonSerializer.Deserialize<TableMoveReceipt>(prior.Metadata!) != receipt)
+                throw Conflict("RESTAURANT_MOVE_REPLAY_CONFLICT", "Referensi pindah meja sudah digunakan.");
+            // Return the current order, not an obsolete table snapshot. Never repeat the move.
+            return MapOrder(order);
+        }
+        if (order.Status != RestaurantConstants.OrderOpen || order.TransactionId.HasValue ||
+            order.TableId != request.SourceTableId)
+            throw Conflict("RESTAURANT_TABLE_MOVE_STALE", "Pesanan atau meja asal sudah berubah.");
+        EnsureVersion(order, request.ExpectedVersion);
+        var target = await db.RestaurantTables.SingleOrDefaultAsync(x =>
+            x.Id == request.TargetTableId && x.OutletId == RequireOutletId(), cancellationToken)
+            ?? throw new KeyNotFoundException("Meja tujuan tidak ditemukan.");
+        if (!target.Active)
+            throw Conflict("RESTAURANT_TABLE_INACTIVE", "Meja tujuan tidak aktif.");
+        if (order.GuestCount is int guests && guests > target.Capacity)
+            throw Conflict("RESTAURANT_GUEST_CAPACITY", "Kapasitas meja tujuan tidak mencukupi.");
+        if (await db.RestaurantOrders.AnyAsync(x => x.TableId == target.Id &&
+            x.Status == RestaurantConstants.OrderOpen, cancellationToken))
+            throw Conflict("RESTAURANT_TABLE_OCCUPIED", "Meja tujuan sudah terisi.");
+
+        // Move the session itself, preserving every item, ticket revision and price snapshot.
+        order.TableId = target.Id;
+        order.Table = target;
+        order.UpdatedAt = DateTime.UtcNow;
+        order.Version++;
+        db.TenantAuditEvents.Add(new TenantAuditEvent
+        {
+            TenantId = tenantId, ActorUserId = actorId, EventType = key,
+            Metadata = JsonSerializer.Serialize(receipt)
+        });
+        await db.SaveChangesAsync(cancellationToken);
+        if (tx is not null) await tx.CommitAsync(cancellationToken);
+        return MapOrder(order);
+    }
+
     public async Task<RestaurantOrderDto> VoidItemAsync(Guid orderId, Guid itemId,
         VoidRestaurantItemRequestDto request, CancellationToken cancellationToken = default)
     {

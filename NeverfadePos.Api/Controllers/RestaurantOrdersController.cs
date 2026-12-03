@@ -79,6 +79,12 @@ public sealed class RestaurantOrdersController(
             orderId,
             cancellationToken, expectedVersion));
 
+    [HttpPost("{orderId:guid}/move-table")]
+    [Authorize(Roles = "owner,admin,kasir")]
+    public async Task<ActionResult<RestaurantOrderDto>> MoveTable(Guid orderId,
+        MoveRestaurantTableRequestDto request, CancellationToken cancellationToken) =>
+        Ok(await restaurantService.MoveTableAsync(orderId, request, cancellationToken));
+
     [HttpPost("{orderId:guid}/items/{itemId:guid}/void")]
     [Authorize(Roles = "owner,admin")]
     [RequireRecentSharedDeviceReauth]
