@@ -1550,6 +1550,8 @@ namespace NeverfadePos.Api.Migrations
 
                     b.Property<long>("Version").IsConcurrencyToken().HasColumnType("bigint");
 
+                    b.Property<string>("SplitPlanJson").HasColumnType("text");
+
                     b.HasKey("Id");
 
                     b.HasIndex("OpenedByUserId");

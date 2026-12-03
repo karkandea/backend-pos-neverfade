@@ -64,6 +64,7 @@ public sealed class RestaurantOrderItemDto
 
 public sealed class RestaurantOrderDto
 {
+    public RestaurantSplitPlan? SplitPlan { get; set; }
     public string OrderType { get; set; } = "dine_in";
     public int? GuestCount { get; set; }
     public long Version { get; set; }

@@ -188,6 +188,7 @@ public sealed class TransactionService(
             }
             if (restaurant.Status != RestaurantConstants.OrderOpen || restaurant.Version != request.RestaurantOrderVersion.Value)
                 throw new TenantApiException(409, "RESTAURANT_ORDER_STALE", "Pesanan berubah atau tidak aktif. Muat ulang.");
+            RestaurantSplitRules.EnsureNotSplit(restaurant);
             restaurantItems = restaurant.Items.Where(x => x.KitchenStatus != RestaurantConstants.KitchenCancelled)
                 .ToDictionary(x => x.Id);
             if (restaurantItems.Count == 0 || restaurantItems.Values.Any(x => x.KitchenStatus == RestaurantConstants.KitchenDraft) ||

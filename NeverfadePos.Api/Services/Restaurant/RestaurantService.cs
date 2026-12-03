@@ -259,6 +259,7 @@ public sealed class RestaurantService(
         await TenantStockLock.AcquireAsync(db, currentUser.TenantId ?? throw new UnauthorizedAccessException(), cancellationToken);
 
         var order = await LoadOpenOrderAsync(orderId, cancellationToken);
+        RestaurantSplitRules.EnsureNotSplit(order);
         EnsureVersion(order, expectedVersion);
 
         var product = await db.Products
@@ -357,6 +358,7 @@ public sealed class RestaurantService(
             ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
         await TenantStockLock.AcquireAsync(db, currentUser.TenantId ?? throw new UnauthorizedAccessException(), cancellationToken);
         var order = await LoadOpenOrderAsync(orderId, cancellationToken);
+        RestaurantSplitRules.EnsureNotSplit(order);
         EnsureVersion(order, expectedVersion);
 
         var item = order.Items.SingleOrDefault(x => x.Id == itemId)
@@ -406,6 +408,7 @@ public sealed class RestaurantService(
             ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
         await TenantStockLock.AcquireAsync(db, currentUser.TenantId ?? throw new UnauthorizedAccessException(), cancellationToken);
         var order = await LoadOpenOrderAsync(orderId, cancellationToken);
+        RestaurantSplitRules.EnsureNotSplit(order);
         EnsureVersion(order, expectedVersion);
 
         var item = order.Items.SingleOrDefault(x => x.Id == itemId)
@@ -431,6 +434,7 @@ public sealed class RestaurantService(
             ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
         await TenantStockLock.AcquireAsync(db, currentUser.TenantId ?? throw new UnauthorizedAccessException(), cancellationToken);
         var order = await LoadOpenOrderAsync(orderId, cancellationToken);
+        RestaurantSplitRules.EnsureNotSplit(order);
         var draftItems = order.Items
             .Where(x => x.KitchenStatus == RestaurantConstants.KitchenDraft)
             .ToList();
@@ -459,6 +463,64 @@ public sealed class RestaurantService(
         await db.SaveChangesAsync(cancellationToken);
         if (tx is not null) await tx.CommitAsync(cancellationToken);
 
+        return MapOrder(order);
+    }
+
+    public async Task<RestaurantOrderDto> CreateSplitAsync(Guid orderId, RestaurantSplitRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var (tenantId, actorId) = RequireUser();
+        await using var tx = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        await TenantStockLock.AcquireAsync(db, tenantId, cancellationToken);
+        var order = await LoadOrderAsync(orderId, true, cancellationToken);
+        var previous = RestaurantSplitRules.Read(order.SplitPlanJson);
+        if (previous is not null)
+        {
+            if (RestaurantSplitRules.Matches(previous, request, actorId)) return MapOrder(order);
+            throw Conflict("RESTAURANT_SPLIT_ACTIVE", "Pembagian tagihan sudah ada.");
+        }
+        if (order.Status != RestaurantConstants.OrderOpen || order.TransactionId.HasValue)
+            throw Conflict("RESTAURANT_ORDER_NOT_OPEN", "Pesanan tidak aktif.");
+        EnsureVersion(order, request.ExpectedVersion);
+        var key = $"RESTAURANT_SPLIT_{request.RequestId:N}";
+        if (await db.TenantAuditEvents.AnyAsync(x => x.EventType == key, cancellationToken))
+            throw Conflict("RESTAURANT_SPLIT_REPLAY_CONFLICT", "Referensi pembagian sudah digunakan.");
+        var plan = RestaurantSplitRules.Create(order, request, actorId);
+        order.SplitPlanJson = JsonSerializer.Serialize(plan);
+        order.UpdatedAt = DateTime.UtcNow;
+        order.Version++;
+        db.TenantAuditEvents.Add(new TenantAuditEvent {
+            TenantId = tenantId, ActorUserId = actorId, EventType = key,
+            Metadata = JsonSerializer.Serialize(new { orderId, planId = plan.Id, count = plan.Checks.Count, plan.Subtotal })
+        });
+        await db.SaveChangesAsync(cancellationToken);
+        if (tx is not null) await tx.CommitAsync(cancellationToken);
+        return MapOrder(order);
+    }
+
+    public async Task<RestaurantOrderDto> ResetSplitAsync(Guid orderId, RestaurantSplitReset request,
+        CancellationToken cancellationToken = default)
+    {
+        var (tenantId, actorId) = RequireAdmin();
+        await using var tx = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        await TenantStockLock.AcquireAsync(db, tenantId, cancellationToken);
+        var order = await LoadOrderAsync(orderId, true, cancellationToken);
+        var plan = RestaurantSplitRules.Read(order.SplitPlanJson);
+        if (plan is null || plan.Id != request.PlanId)
+            throw Conflict("RESTAURANT_SPLIT_STALE", "Pembagian tagihan sudah berubah.");
+        if (order.Status != RestaurantConstants.OrderOpen || order.TransactionId.HasValue ||
+            plan.Checks.Any(x => x.TransactionId.HasValue))
+            throw Conflict("RESTAURANT_SPLIT_PAID", "Tagihan yang sudah dibayar tidak dapat direset.");
+        EnsureVersion(order, request.ExpectedVersion);
+        order.SplitPlanJson = null;
+        order.UpdatedAt = DateTime.UtcNow;
+        order.Version++;
+        db.TenantAuditEvents.Add(new TenantAuditEvent {
+            TenantId = tenantId, ActorUserId = actorId, EventType = "RESTAURANT_SPLIT_RESET",
+            Metadata = JsonSerializer.Serialize(new { orderId, planId = plan.Id, plan.Subtotal })
+        });
+        await db.SaveChangesAsync(cancellationToken);
+        if (tx is not null) await tx.CommitAsync(cancellationToken);
         return MapOrder(order);
     }
 
@@ -527,6 +589,7 @@ public sealed class RestaurantService(
             ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
         await TenantStockLock.AcquireAsync(db, tenantId, cancellationToken);
         var order = await LoadOpenOrderAsync(orderId, cancellationToken);
+        RestaurantSplitRules.EnsureNotSplit(order);
         var item = order.Items.SingleOrDefault(x => x.Id == itemId)
             ?? throw new KeyNotFoundException("Item pesanan tidak ditemukan.");
         if (item.KitchenStatus == RestaurantConstants.KitchenCancelled)
@@ -608,6 +671,7 @@ public sealed class RestaurantService(
             ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
         await TenantStockLock.AcquireAsync(db, currentUser.TenantId ?? throw new UnauthorizedAccessException(), cancellationToken);
         var order = await LoadOpenOrderAsync(orderId, cancellationToken);
+        RestaurantSplitRules.EnsureNotSplit(order);
         EnsureVersion(order, expectedVersion);
         var reason = RequiredText(
             request.Reason,
@@ -681,6 +745,7 @@ public sealed class RestaurantService(
                 "Pesanan sudah tidak aktif.");
         }
 
+        RestaurantSplitRules.EnsureNotSplit(order);
         var transaction = await db.Transactions
             .AsNoTracking()
             .Include(x => x.Items)
@@ -1042,6 +1107,7 @@ public sealed class RestaurantService(
         {
             Id = order.Id,
             GuestCount = order.GuestCount,
+            SplitPlan = RestaurantSplitRules.Read(order.SplitPlanJson),
             Version = order.Version,
             OrderNumber = order.OrderNumber,
             TableId = order.TableId,

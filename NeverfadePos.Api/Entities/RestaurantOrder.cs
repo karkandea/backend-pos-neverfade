@@ -9,6 +9,7 @@ public sealed class RestaurantOrder : BaseEntity
     public Guid? OpenRequestId { get; set; }
     public int? GuestCount { get; set; }
     public long Version { get; set; } = 1;
+    public string? SplitPlanJson { get; set; }
     public Guid OpenedByUserId { get; set; }
     public Guid? TransactionId { get; set; }
 

@@ -79,6 +79,19 @@ public sealed class RestaurantOrdersController(
             orderId,
             cancellationToken, expectedVersion));
 
+    [HttpPost("{orderId:guid}/split")]
+    [Authorize(Roles = "owner,admin,kasir")]
+    public async Task<ActionResult<RestaurantOrderDto>> CreateSplit(Guid orderId,
+        RestaurantSplitRequest request, CancellationToken cancellationToken) =>
+        Ok(await restaurantService.CreateSplitAsync(orderId, request, cancellationToken));
+
+    [HttpPost("{orderId:guid}/split/reset")]
+    [Authorize(Roles = "owner,admin")]
+    [RequireRecentSharedDeviceReauth]
+    public async Task<ActionResult<RestaurantOrderDto>> ResetSplit(Guid orderId,
+        RestaurantSplitReset request, CancellationToken cancellationToken) =>
+        Ok(await restaurantService.ResetSplitAsync(orderId, request, cancellationToken));
+
     [HttpPost("{orderId:guid}/move-table")]
     [Authorize(Roles = "owner,admin,kasir")]
     public async Task<ActionResult<RestaurantOrderDto>> MoveTable(Guid orderId,
