@@ -488,6 +488,8 @@ namespace NeverfadePos.Api.Migrations
 
                     b.Property<string>("QualityCheckJson").HasColumnType("text");
 
+                    b.Property<string>("DepositJson").HasColumnType("text");
+
                     b.HasKey("Id");
 
                     b.HasIndex("CreatedByUserId");

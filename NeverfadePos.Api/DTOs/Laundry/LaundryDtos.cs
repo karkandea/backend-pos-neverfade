@@ -7,6 +7,8 @@ public sealed class LaundryWorkOrderDto
     public LaundryPlanSnapshot? ServicePlan { get; set; }
     public List<LaundryBagDto> Bags { get; set; } = [];
     public bool RequiresQualityCheck { get; set; }
+    public LaundryDeposit? Deposit { get; set; }
+    public decimal OutstandingBalance { get; set; }
     public LaundryQualityCheck? QualityCheck { get; set; }
     public Guid Id { get; set; }
     public string OrderNumber { get; set; } = string.Empty;
@@ -102,3 +104,8 @@ public sealed record LaundryRackRequest(string? ExpectedRack, string Rack, Guid 
 
 public sealed record LaundryQualityRequest(Guid RequestId, int ExpectedRevision, string Result, string? Reason);
 public sealed record LaundryQualityCheck(int Revision, string Result, string Reason, DateTime CheckedAt, string CheckedBy);
+
+public sealed record LaundryDeposit(Guid RequestId, Guid ActorId, Guid ShiftId, decimal Amount,
+    DateTime PreparedAt, DateTime? ConfirmedAt = null, Guid? CashMovementId = null);
+public sealed record PrepareLaundryDeposit(Guid RequestId, decimal Amount);
+public sealed record ResolveLaundryDeposit(Guid RequestId, bool CashReceived, string? Reason);

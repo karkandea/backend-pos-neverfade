@@ -402,6 +402,9 @@ public sealed class LaundryService(
                 "Pesanan hanya dapat diselesaikan setelah pembayaran berhasil.");
         }
 
+        if (next == LaundryConstants.StatusCancelled && order.DepositJson is not null)
+            throw Conflict("LAUNDRY_DEPOSIT_EXISTS","Selesaikan atau rekonsiliasi DP sebelum membatalkan pesanan.");
+
         if (next == LaundryConstants.StatusCancelled &&
             order.PaymentStatus == LaundryConstants.PaymentPaid)
         {
@@ -471,10 +474,15 @@ public sealed class LaundryService(
         CancellationToken cancellationToken = default)
     {
         var (tenantId, userId) = RequireUser();
+        await using var tx = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        await TenantStockLock.AcquireAsync(db, tenantId, cancellationToken);
         var order = await LoadAsync(
             id,
             tracking: true,
             cancellationToken);
+
+        if (order.DepositJson is not null)
+            throw Conflict("LAUNDRY_DEPOSIT_SETTLEMENT_REQUIRED","Gunakan pelunasan khusus DP. Jangan bayar penuh melalui POS biasa.");
 
         if (request.TransactionId == Guid.Empty)
         {
@@ -615,6 +623,7 @@ public sealed class LaundryService(
         });
 
         await db.SaveChangesAsync(cancellationToken);
+        if (tx is not null) await tx.CommitAsync(cancellationToken);
 
         return await GetByIdAsync(
             order.Id,
@@ -728,6 +737,8 @@ public sealed class LaundryService(
             Total = Money(order.Items.Sum(x => x.Subtotal)),
             Bags = LaundryBags.Read(order.BagsJson),
             RequiresQualityCheck = LaundryQuality.Required(order),
+            Deposit = LaundryDepositRules.Read(order.DepositJson),
+            OutstandingBalance = LaundryDepositRules.Outstanding(order),
             QualityCheck = LaundryQuality.Read(order.QualityCheckJson),
             ServicePlan = order.ServicePlanJson is null ? null : JsonSerializer.Deserialize<LaundryPlanSnapshot>(order.ServicePlanJson),
             Notes = order.Notes,
