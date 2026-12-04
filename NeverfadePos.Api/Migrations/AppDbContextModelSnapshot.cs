@@ -486,6 +486,8 @@ namespace NeverfadePos.Api.Migrations
 
                     b.Property<string>("BagsJson").HasColumnType("text");
 
+                    b.Property<string>("QualityCheckJson").HasColumnType("text");
+
                     b.HasKey("Id");
 
                     b.HasIndex("CreatedByUserId");

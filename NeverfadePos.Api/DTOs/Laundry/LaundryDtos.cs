@@ -6,6 +6,8 @@ public sealed class LaundryWorkOrderDto
 {
     public LaundryPlanSnapshot? ServicePlan { get; set; }
     public List<LaundryBagDto> Bags { get; set; } = [];
+    public bool RequiresQualityCheck { get; set; }
+    public LaundryQualityCheck? QualityCheck { get; set; }
     public Guid Id { get; set; }
     public string OrderNumber { get; set; } = string.Empty;
     public Guid CustomerId { get; set; }
@@ -81,6 +83,7 @@ public sealed class CreateLaundryWorkOrderItemRequestDto
 
 public sealed class UpdateLaundryWorkOrderStatusRequestDto
 {
+    public LaundryQualityRequest? Quality { get; set; }
     [Required]
     [MaxLength(20)]
     public string Status { get; set; } = string.Empty;
@@ -96,3 +99,6 @@ public sealed class CompleteLaundryPaymentRequestDto
 
 public sealed record LaundryBagDto(string Code, int Number, string? Rack = null);
 public sealed record LaundryRackRequest(string? ExpectedRack, string Rack, Guid RequestId);
+
+public sealed record LaundryQualityRequest(Guid RequestId, int ExpectedRevision, string Result, string? Reason);
+public sealed record LaundryQualityCheck(int Revision, string Result, string Reason, DateTime CheckedAt, string CheckedBy);

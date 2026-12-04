@@ -17,6 +17,7 @@ public sealed class LaundryWorkOrder : BaseEntity
 
     public string? ServicePlanJson { get; set; }
     public string? BagsJson { get; set; }
+    public string? QualityCheckJson { get; set; }
     public DateTime PromisedAt { get; set; }
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? PaidAt { get; set; }

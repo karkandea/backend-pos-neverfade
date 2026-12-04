@@ -50,9 +50,8 @@ public sealed class LaundryService(
 
         return await query
             .OrderBy(x =>
-                x.Status == LaundryConstants.StatusReady ? 0 :
-                x.Status == LaundryConstants.StatusInProgress ? 1 :
-                x.Status == LaundryConstants.StatusReceived ? 2 :
+                x.Status == LaundryConstants.StatusInProgress || x.Status == LaundryConstants.StatusReceived ? 0 :
+                x.Status == LaundryConstants.StatusReady ? 1 :
                 x.Status == LaundryConstants.StatusCompleted ? 3 : 4)
             .ThenBy(x => x.PromisedAt)
             .ThenByDescending(x => x.CreatedAt)
@@ -324,6 +323,9 @@ public sealed class LaundryService(
         return await GetByIdAsync(order.Id, cancellationToken);
     }
 
+    private sealed record QualityReceipt(Guid OrderId, Guid OutletId, Guid ActorId, int ExpectedRevision,
+        string Result, string ReasonHash, string TargetStatus);
+
     public async Task<LaundryWorkOrderDto> UpdateStatusAsync(
         Guid id,
         UpdateLaundryWorkOrderStatusRequestDto request,
@@ -353,14 +355,37 @@ public sealed class LaundryService(
                 "Status pesanan laundry tidak valid.");
         }
 
-        if (next == order.Status)
+        if (request.Quality is { } qc)
         {
-            return Map(order);
+            var key = $"LAUNDRY_QC_{qc.RequestId:N}";
+            var reasonQc = LaundryQuality.NormalizeReason(qc.Reason);
+            var receipt = new QualityReceipt(order.Id, order.OutletId, userId, qc.ExpectedRevision, qc.Result, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+                System.Text.Encoding.UTF8.GetBytes(reasonQc))), next);
+            var prior = await db.TenantAuditEvents.AsNoTracking().SingleOrDefaultAsync(x => x.EventType == key, cancellationToken);
+            if (prior is not null)
+            {
+                if (JsonSerializer.Deserialize<QualityReceipt>(prior.Metadata!) != receipt)
+                    throw Conflict("LAUNDRY_QC_REPLAY_CONFLICT", "Referensi QC telah digunakan.");
+                return await GetByIdAsync(order.Id, cancellationToken);
+            }
+            var revision = LaundryQuality.Read(order.QualityCheckJson)?.Revision ?? 0;
+            LaundryQuality.Validate(qc, next, order.Status, revision);
+            order.QualityCheckJson = JsonSerializer.Serialize(new LaundryQualityCheck(checked(revision + 1),
+                qc.Result, reasonQc, DateTime.UtcNow, currentUser.Nama ?? currentUser.Username ?? "Pengguna"));
+            db.TenantAuditEvents.Add(new TenantAuditEvent { TenantId = tenantId, ActorUserId = userId,
+                EventType = key, Metadata = JsonSerializer.Serialize(receipt) });
+        }
+        else
+        {
+            if (next == order.Status)
+                return await GetByIdAsync(order.Id, cancellationToken);
+            if (next == LaundryConstants.StatusReady && LaundryQuality.Required(order))
+                throw Conflict("LAUNDRY_QC_REQUIRED", "Lakukan QC sebelum menandai siap diambil.");
         }
 
-        EnsureTransition(order, next);
+        if (request.Quality?.Result != "failed") EnsureTransition(order, next);
 
-        var reason = CleanOptional(request.Reason, 500);
+        var reason = request.Quality is { } quality ? LaundryQuality.NormalizeReason(quality.Reason) : CleanOptional(request.Reason, 500);
         if (next == LaundryConstants.StatusCancelled &&
             reason.Length < 3)
         {
@@ -702,6 +727,8 @@ public sealed class LaundryService(
             TransactionId = order.TransactionId,
             Total = Money(order.Items.Sum(x => x.Subtotal)),
             Bags = LaundryBags.Read(order.BagsJson),
+            RequiresQualityCheck = LaundryQuality.Required(order),
+            QualityCheck = LaundryQuality.Read(order.QualityCheckJson),
             ServicePlan = order.ServicePlanJson is null ? null : JsonSerializer.Deserialize<LaundryPlanSnapshot>(order.ServicePlanJson),
             Notes = order.Notes,
             CancellationReason = order.CancellationReason,
