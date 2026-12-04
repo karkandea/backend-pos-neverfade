@@ -53,6 +53,8 @@ public sealed class RetailReturnService(
         ValidateRequest(request);
 
         var key = request.IdempotencyKey.Trim();
+        if (key.StartsWith("restaurant-refund:", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Referensi refund restoran tidak tersedia untuk retur retail.");
         var existing = await db.RetailReturns
             .AsNoTracking()
             .Include(x => x.Items)

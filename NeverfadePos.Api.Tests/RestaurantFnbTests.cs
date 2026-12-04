@@ -95,6 +95,40 @@ public sealed class RestaurantFnbTests
             Assert.Equal(receipt.Id,current.SplitPlan!.Checks.Single(x=>x.Id==check.Id).TransactionId);
             Assert.Equal(check.Number==1?RestaurantConstants.OrderOpen:RestaurantConstants.OrderClosed,current.Status);
         }
+        var paidCheck=current.SplitPlan!.Checks[0];
+        var refundPath=$"/api/restaurant/refunds/{paidCheck.TransactionId}";
+        Assert.Equal(HttpStatusCode.Forbidden,(await cashier.GetAsync(refundPath)).StatusCode);
+        var amount=paidCheck.Total??paidCheck.Subtotal;
+        var requestId=Guid.NewGuid();
+        var prepare=new {requestId,amount,reason="Fixture refund",cashReturned=false};
+        var confirm=new {requestId,amount,reason="Fixture refund",cashReturned=true};
+        Assert.Equal(HttpStatusCode.Conflict,(await owner.PostAsJsonAsync(refundPath+"/prepare",prepare)).StatusCode);
+        await using var scope=factory.Services.CreateAsyncScope();
+        var db=scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var tenantId=await db.Tenants.Where(x=>x.Slug=="warung-lumpia-beef").Select(x=>x.Id).SingleAsync();
+        factory.Services.GetRequiredService<IConfiguration>()["RegisterShifts:EnabledTenantIds"]=tenantId.ToString();
+        using var tenantScope=scope.ServiceProvider.GetRequiredService<ITrustedTenantExecutionScope>().Begin(tenantId,"fixture-refund");
+        var outletId=await db.Outlets.Where(x=>x.IsDefault).Select(x=>x.Id).SingleAsync();
+        var opened=await owner.PostAsJsonAsync("/api/register-shifts",new {requestId=Guid.NewGuid(),outletId,openingCash=100000m});
+        Assert.Equal(HttpStatusCode.OK,opened.StatusCode);
+        var shift=(await opened.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>()).GetProperty("shift").GetProperty("id").GetGuid();
+        Assert.Equal(HttpStatusCode.Conflict,(await owner.PostAsJsonAsync(refundPath,confirm)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK,(await owner.PostAsJsonAsync(refundPath+"/prepare",prepare)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK,(await owner.PostAsJsonAsync(refundPath+"/prepare",prepare)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict,(await owner.PostAsJsonAsync($"/api/register-shifts/{shift}/close",new {actualCash=100000m})).StatusCode);
+        var refunded=await owner.PostAsJsonAsync(refundPath,confirm);
+        Assert.Equal(HttpStatusCode.OK,refunded.StatusCode);
+        var refund=(await refunded.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>()).GetProperty("id").GetGuid();
+        var replayRefund=await owner.PostAsJsonAsync(refundPath,confirm);
+        Assert.Equal(HttpStatusCode.OK,replayRefund.StatusCode);
+        Assert.Equal(refund,(await replayRefund.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>()).GetProperty("id").GetGuid());
+        var ledger=await db.CashMovements.AsNoTracking().SingleAsync(x=>x.RetailReturnId==refund);
+        Assert.Equal(amount,ledger.Amount);
+        var lines=await db.RetailReturnItems.AsNoTracking().Where(x=>x.RetailReturnId==refund).ToListAsync();
+        Assert.Equal(amount,lines.Sum(x=>x.RefundAmount));
+        Assert.All(lines,x=>Assert.False(x.Restock));
+        var after=(await cashier.GetFromJsonAsync<RestaurantOrderDto>(root))!;
+        Assert.Equal(RestaurantConstants.OrderClosed,after.Status);
     }
 
     [Fact]

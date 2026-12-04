@@ -117,6 +117,8 @@ public sealed class RegisterShiftsController(AppDbContext db, CurrentUser actor,
             return Ok(await Summary(shift, ct));
         }
         if (shift.ClosedAt is not null) throw Conflict("SHIFT_CLOSED", "Shift sudah ditutup.");
+        if (req.Kind != "cash_in" && await RestaurantRefundAttempts.HasPending(db, shift.Id, ct))
+            throw Conflict("SHIFT_REFUND_PENDING", "Selesaikan refund restoran sebelum pengeluaran kas lain.");
         if (req.Kind == "refund")
         {
             var refund = await db.RetailReturns.AsNoTracking().Include(x => x.Transaction)
@@ -172,6 +174,8 @@ public sealed class RegisterShiftsController(AppDbContext db, CurrentUser actor,
             x.CreatedByUserId == shift.CashierId && x.Status == "quoted" && x.PreparedAt != null &&
             x.IdempotencyKey != null, ct))
             throw Conflict("SHIFT_CASH_ATTEMPT_PENDING", "Pulihkan atau selesaikan transaksi tunai yang belum pasti sebelum menutup shift.");
+        if (await RestaurantRefundAttempts.HasPending(db, shift.Id, ct))
+            throw Conflict("SHIFT_REFUND_PENDING", "Selesaikan refund restoran sebelum menutup shift.");
         var splitPlans = await db.RestaurantOrders.AsNoTracking().Where(x =>
             x.OutletId == OutletId && x.Status == RestaurantConstants.OrderOpen && x.SplitPlanJson != null)
             .Select(x => x.SplitPlanJson).ToListAsync(ct);

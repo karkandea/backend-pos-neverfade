@@ -108,6 +108,16 @@ public sealed class LaporanService(
                     cancellationToken)
             ?? 0m;
 
+        // Refund is recognized on payout date, not the historical sale date.
+        var refundQuery = db.RetailReturns.AsNoTracking().Where(x =>
+            x.Type == RetailReturnTypes.Return && x.ReturnNumber.StartsWith("FBR-") &&
+            x.CreatedAt >= startUtc && x.CreatedAt < endUtc && x.Transaction != null &&
+            x.Transaction.Items.Any() && x.Transaction.Items.All(i => i.PriceSource == "restaurant"));
+        if (visibleOutletIds is not null)
+            refundQuery = refundQuery.Where(x => x.Transaction!.OutletId.HasValue &&
+                visibleOutletIds.Contains(x.Transaction.OutletId.Value));
+        var restaurantRefunds = await refundQuery.SumAsync(x => (decimal?)x.RefundAmount, cancellationToken) ?? 0m;
+
         var transaksi =
             await query
                 .CountAsync(
@@ -156,6 +166,8 @@ public sealed class LaporanService(
             CostIncomplete = costIncomplete,
             EstimatedGrossProfit = estimatedGrossProfit,
             Omzet = omzet,
+            RestaurantRefunds = restaurantRefunds,
+            SalesAfterRestaurantRefunds = omzet - restaurantRefunds,
 
             Transaksi = transaksi,
 
