@@ -29,6 +29,7 @@ public sealed class LaundryWorkOrderItemConfiguration
         builder.HasIndex(x => x.LaundryWorkOrderId);
         builder.HasIndex(x => x.ProductId);
 
+        builder.Property(x => x.IntakeCondition).HasMaxLength(500);
         builder.Property(x => x.Nama).HasMaxLength(200).IsRequired();
         builder.Property(x => x.ProductType).HasMaxLength(20).IsRequired();
         builder.Property(x => x.Unit).HasMaxLength(50);

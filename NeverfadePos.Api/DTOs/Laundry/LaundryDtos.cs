@@ -28,6 +28,8 @@ public sealed class LaundryWorkOrderDto
 
 public sealed class LaundryWorkOrderItemDto
 {
+    public string? IntakeCondition { get; set; }
+    public bool IsPackageFee { get; set; }
     public Guid Id { get; set; }
     public Guid ProductId { get; set; }
     public string Nama { get; set; } = string.Empty;
@@ -51,6 +53,8 @@ public sealed class LaundryWorkOrderStatusHistoryDto
 
 public sealed class CreateLaundryWorkOrderRequestDto
 {
+    public Guid? RequestId { get; set; }
+    public decimal? ExpectedFee { get; set; }
     public int? ServiceDays { get; set; }
     public string? CalendarVersion { get; set; }
     public Guid CustomerId { get; set; }
@@ -66,6 +70,7 @@ public sealed class CreateLaundryWorkOrderRequestDto
 
 public sealed class CreateLaundryWorkOrderItemRequestDto
 {
+    [MaxLength(500)] public string? IntakeCondition { get; set; }
     public Guid ProductId { get; set; }
 
     [Range(0.001, double.MaxValue)]

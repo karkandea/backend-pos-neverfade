@@ -81,13 +81,37 @@ public sealed class LaundryService(
         var (tenantId, userId) = RequireUser();
         await using var tx = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
         await TenantStockLock.AcquireAsync(db, tenantId, cancellationToken);
+        if (request.Items is null || request.Items.Count is < 1 or > 200 ||
+            request.Items.Any(x => x is null || x.Quantity <= 0 || x.Quantity > 100000m))
+            throw BadRequest("LAUNDRY_ITEMS_INVALID", "Jumlah dan item laundry tidak valid.");
+        if (request.RequestId == Guid.Empty)
+            throw BadRequest("LAUNDRY_REQUEST_INVALID", "Referensi intake tidak valid.");
+        var key = request.RequestId.HasValue ? $"LAUNDRY_INTAKE_{request.RequestId.Value:N}" : null;
+        var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(JsonSerializer.Serialize(request))));
+        if (key is not null)
+        {
+            var prior = await db.TenantAuditEvents.AsNoTracking().SingleOrDefaultAsync(x => x.EventType == key, cancellationToken);
+            if (prior is not null)
+            {
+                var receipt = JsonSerializer.Deserialize<IntakeReceipt>(prior.Metadata!)!;
+                if (receipt.OutletId != RequireOutletId() || receipt.ActorId != userId || receipt.Hash != hash)
+                    throw Conflict("LAUNDRY_INTAKE_CONFLICT", "Referensi intake telah digunakan.");
+                return await GetByIdAsync(receipt.OrderId, cancellationToken);
+            }
+        }
         var calendar = await NeverfadePos.Api.Controllers.LaundryCalendarController.LoadCalendar(db, RequireOutletId(), cancellationToken);
         LaundryPlanSnapshot? plan = null;
         if (calendar.Configured || request.ServiceDays.HasValue || request.CalendarVersion is not null)
         {
             if (request.CalendarVersion != calendar.Version || !request.ServiceDays.HasValue)
                 throw Conflict("LAUNDRY_CALENDAR_STALE", "Pilih paket dan perbarui estimasi sebelum menyimpan.");
-            plan = LaundryCalendar.Preview(calendar, request.ServiceDays.Value, DateTime.UtcNow);
+            if (request.RequestId is null)
+                throw BadRequest("LAUNDRY_REQUEST_INVALID", "Referensi intake wajib diisi.");
+            plan = await NeverfadePos.Api.Controllers.LaundryCalendarController.PricePlan(db,
+                LaundryCalendar.Preview(calendar, request.ServiceDays.Value, DateTime.UtcNow), cancellationToken);
+            if ((request.ExpectedFee ?? 0m) != plan.Fee)
+                throw Conflict("LAUNDRY_FEE_STALE", "Biaya paket berubah. Periksa estimasi terbaru.");
             if (NormalizeUtc(request.PromisedAt) != plan.PromisedAt)
                 throw Conflict("LAUNDRY_PROMISE_STALE", "Tenggat berubah. Periksa estimasi terbaru.");
         }
@@ -127,10 +151,14 @@ public sealed class LaundryService(
             .Select(group => new
             {
                 ProductId = group.Key,
-                Quantity = group.Sum(x => x.Quantity)
+                Quantity = group.Sum(x => x.Quantity),
+                Condition = string.Join("; ", group.Select(x => (x.IntakeCondition ?? "").Trim()).Where(x => x.Length > 0).Distinct())
             })
             .ToList();
 
+        if (groupedRequests.Any(x => x.Condition.Length > 500 || x.Quantity > 100000m ||
+            (calendar.Policy.FeeProducts?.Values.Contains(x.ProductId) ?? false)))
+            throw BadRequest("LAUNDRY_ITEMS_INVALID", "Catatan/jumlah melebihi batas atau biaya paket dipilih sebagai item biasa.");
         if (groupedRequests.Any(x => x.ProductId == Guid.Empty))
         {
             throw BadRequest(
@@ -187,6 +215,7 @@ public sealed class LaundryService(
             {
                 TenantId = tenantId,
                 ProductId = product.Id,
+                IntakeCondition = requested.Condition,
                 Nama = product.Nama,
                 ProductType = product.Type,
                 Unit = product.Satuan,
@@ -196,6 +225,20 @@ public sealed class LaundryService(
                 Subtotal = subtotal
             });
         }
+
+        if (plan?.FeeProductId is Guid feeId)
+        {
+            var feeProduct = await NeverfadePos.Api.Controllers.LaundryCalendarController.LoadFee(db, feeId, cancellationToken);
+            order.Items.Add(new LaundryWorkOrderItem {
+                TenantId = tenantId, ProductId = feeId, Nama = feeProduct.Nama,
+                ProductType = ProductTypes.Service, Unit = feeProduct.Satuan,
+                Quantity = 1, QuantityPrecision = feeProduct.QuantityPrecision,
+                UnitPrice = Money(plan.Fee), Subtotal = Money(plan.Fee), IsPackageFee = true
+            });
+        }
+        if (key is not null)
+            db.TenantAuditEvents.Add(new TenantAuditEvent { TenantId = tenantId, ActorUserId = userId,
+                EventType = key, Metadata = JsonSerializer.Serialize(new IntakeReceipt(order.Id, order.OutletId, userId, hash)) });
 
         order.StatusHistory.Add(new LaundryWorkOrderStatusHistory
         {
@@ -591,6 +634,8 @@ public sealed class LaundryService(
             currentUser.UserId.Value);
     }
 
+    private sealed record IntakeReceipt(Guid OrderId, Guid OutletId, Guid ActorId, string Hash);
+
     private static LaundryWorkOrderDto Map(
         LaundryWorkOrder order) =>
         new()
@@ -619,6 +664,7 @@ public sealed class LaundryService(
                 {
                     Id = x.Id,
                     ProductId = x.ProductId,
+                    IntakeCondition = x.IntakeCondition, IsPackageFee = x.IsPackageFee,
                     Nama = x.Nama,
                     ProductType = x.ProductType,
                     Unit = x.Unit,

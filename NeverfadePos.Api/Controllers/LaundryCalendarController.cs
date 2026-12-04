@@ -27,7 +27,7 @@ public sealed class LaundryCalendarController(AppDbContext db, CurrentUser actor
         Ok(await LoadCalendar(db, OutletId, ct));
     [HttpGet("preview")]
     public async Task<IActionResult> Preview([FromQuery] int days, CancellationToken ct) =>
-        Ok(LaundryCalendar.Preview(await LoadCalendar(db, OutletId, ct), days, DateTime.UtcNow));
+        Ok(await PricePlan(db, LaundryCalendar.Preview(await LoadCalendar(db, OutletId, ct), days, DateTime.UtcNow), ct));
 
     [HttpPut]
     [Authorize(Roles = "owner,admin")]
@@ -41,13 +41,30 @@ public sealed class LaundryCalendarController(AppDbContext db, CurrentUser actor
         if (request.Version != previous.Version)
             throw new TenantApiException(409, "LAUNDRY_CALENDAR_STALE", "Kalender berubah. Muat ulang.");
         var row = await db.Outlets.SingleAsync(x => x.Id == OutletId, ct);
-        row.LaundryCalendarJson = JsonSerializer.Serialize(LaundryCalendar.Normalize(request.Policy));
+        var policy = LaundryCalendar.Normalize(request.Policy);
+        foreach (var id in policy.FeeProducts!.Values.Distinct()) await LoadFee(db, id, ct);
+        row.LaundryCalendarJson = JsonSerializer.Serialize(policy);
         db.TenantAuditEvents.Add(new TenantAuditEvent { TenantId = tenantId, ActorUserId = actor.UserId,
             EventType = "LAUNDRY_CALENDAR_CHANGED", Metadata = JsonSerializer.Serialize(new {
                 outletId = OutletId, previous = previous.Policy, current = row.LaundryCalendarJson }) });
         await db.SaveChangesAsync(ct);
         if (tx is not null) await tx.CommitAsync(ct);
         return Ok(LaundryCalendar.Read(row.LaundryCalendarJson, previous.TimeZone));
+    }
+
+    internal static async Task<Product> LoadFee(AppDbContext db, Guid id, CancellationToken ct)
+    {
+        var product = await db.Products.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id &&
+            x.Active && x.Type == ProductTypes.Service && !x.TracksStock && x.HargaJual >= 0, ct);
+        return product ?? throw new TenantApiException(422, "LAUNDRY_FEE_INVALID", "Biaya paket harus berupa layanan aktif tanpa stok.");
+    }
+
+    internal static async Task<LaundryPlanSnapshot> PricePlan(AppDbContext db, LaundryPlanSnapshot plan, CancellationToken ct)
+    {
+        if (plan.Policy.FeeProducts is null || !plan.Policy.FeeProducts.TryGetValue(plan.ServiceDays, out var id))
+            return plan;
+        var product = await LoadFee(db, id, ct);
+        return plan with { FeeProductId = id, Fee = product.HargaJual, FeeName = product.Nama };
     }
 
     internal static async Task<LaundryCalendarView> LoadCalendar(AppDbContext db, Guid outletId, CancellationToken ct)

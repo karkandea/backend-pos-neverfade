@@ -19,18 +19,19 @@ public sealed class LaundryOperatorOrderDto
         CustomerName = source.CustomerName, Status = source.Status,
         Notes = source.Notes, ReceivedAt = source.ReceivedAt,
         PromisedAt = source.PromisedAt, UpdatedAt = source.UpdatedAt,
-        Items = source.Items.Select(LaundryOperatorItemDto.From).ToList()
+        Items = source.Items.Where(x => !x.IsPackageFee).Select(LaundryOperatorItemDto.From).ToList()
     };
 }
 
 public sealed class LaundryOperatorItemDto
 {
+    public string? IntakeCondition { get; set; }
     public string Nama { get; set; } = string.Empty;
     public string Unit { get; set; } = string.Empty;
     public decimal Quantity { get; set; }
 
     public static LaundryOperatorItemDto From(LaundryWorkOrderItemDto source) => new()
     {
-        Nama = source.Nama, Unit = source.Unit, Quantity = source.Quantity
+        IntakeCondition = source.IntakeCondition, Nama = source.Nama, Unit = source.Unit, Quantity = source.Quantity
     };
 }

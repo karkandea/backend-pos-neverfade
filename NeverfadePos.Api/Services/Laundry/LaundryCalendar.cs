@@ -19,7 +19,11 @@ internal static class LaundryCalendar
             !TimeOnly.TryParseExact(policy.Cutoff, "HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out var cutoff) ||
             !TimeOnly.TryParseExact(policy.PromiseTime, "HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out var promise))
             throw new TenantApiException(422, "LAUNDRY_CALENDAR_INVALID", "Hari layanan, cutoff dan jam janji wajib valid.");
-        return new(policy.ServiceWeekdays.OrderBy(x=>x).ToArray(), cutoff.ToString("HH:mm"), promise.ToString("HH:mm"));
+        var fees = policy.FeeProducts ?? new Dictionary<int, Guid>();
+        if (fees.Any(x => x.Key < 1 || x.Key > 3 || x.Value == Guid.Empty))
+            throw new TenantApiException(422, "LAUNDRY_FEE_INVALID", "Layanan biaya paket tidak valid.");
+        return new(policy.ServiceWeekdays.OrderBy(x=>x).ToArray(), cutoff.ToString("HH:mm"), promise.ToString("HH:mm"),
+            fees.OrderBy(x=>x.Key).ToDictionary(x=>x.Key,x=>x.Value));
     }
 
     public static LaundryCalendarView Read(string? json, string zone)

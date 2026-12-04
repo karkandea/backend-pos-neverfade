@@ -559,6 +559,10 @@ namespace NeverfadePos.Api.Migrations
                         .HasPrecision(18, 2)
                         .HasColumnType("numeric(18,2)");
 
+                    b.Property<string>("IntakeCondition").HasMaxLength(500).HasColumnType("character varying(500)");
+
+                    b.Property<bool>("IsPackageFee").HasColumnType("boolean");
+
                     b.HasKey("Id");
 
                     b.HasIndex("LaundryWorkOrderId");
