@@ -4,6 +4,7 @@ namespace NeverfadePos.Api.DTOs.Laundry;
 
 public sealed class LaundryWorkOrderDto
 {
+    public LaundryPlanSnapshot? ServicePlan { get; set; }
     public Guid Id { get; set; }
     public string OrderNumber { get; set; } = string.Empty;
     public Guid CustomerId { get; set; }
@@ -50,6 +51,8 @@ public sealed class LaundryWorkOrderStatusHistoryDto
 
 public sealed class CreateLaundryWorkOrderRequestDto
 {
+    public int? ServiceDays { get; set; }
+    public string? CalendarVersion { get; set; }
     public Guid CustomerId { get; set; }
 
     [MinLength(1)]

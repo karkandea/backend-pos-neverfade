@@ -79,6 +79,19 @@ public sealed class LaundryService(
         CancellationToken cancellationToken = default)
     {
         var (tenantId, userId) = RequireUser();
+        await using var tx = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        await TenantStockLock.AcquireAsync(db, tenantId, cancellationToken);
+        var calendar = await NeverfadePos.Api.Controllers.LaundryCalendarController.LoadCalendar(db, RequireOutletId(), cancellationToken);
+        LaundryPlanSnapshot? plan = null;
+        if (calendar.Configured || request.ServiceDays.HasValue || request.CalendarVersion is not null)
+        {
+            if (request.CalendarVersion != calendar.Version || !request.ServiceDays.HasValue)
+                throw Conflict("LAUNDRY_CALENDAR_STALE", "Pilih paket dan perbarui estimasi sebelum menyimpan.");
+            plan = LaundryCalendar.Preview(calendar, request.ServiceDays.Value, DateTime.UtcNow);
+            if (NormalizeUtc(request.PromisedAt) != plan.PromisedAt)
+                throw Conflict("LAUNDRY_PROMISE_STALE", "Tenggat berubah. Periksa estimasi terbaru.");
+        }
+
 
         if (request.Items.Count == 0)
         {
@@ -101,7 +114,7 @@ public sealed class LaundryService(
             ?? throw new KeyNotFoundException(
                 "Pelanggan tidak ditemukan.");
 
-        var promisedAt = NormalizeUtc(request.PromisedAt);
+        var promisedAt = plan?.PromisedAt ?? NormalizeUtc(request.PromisedAt);
         if (promisedAt == DateTime.MinValue)
         {
             throw BadRequest(
@@ -150,6 +163,7 @@ public sealed class LaundryService(
             PaymentStatus = LaundryConstants.PaymentUnpaid,
             Notes = CleanOptional(request.Notes, 1000),
             PromisedAt = promisedAt,
+            ServicePlanJson = plan is null ? null : JsonSerializer.Serialize(plan),
             UpdatedAt = DateTime.UtcNow
         };
 
@@ -157,6 +171,10 @@ public sealed class LaundryService(
         {
             var product = products[requested.ProductId];
 
+            if (!product.Active) throw BadRequest("LAUNDRY_PRODUCT_INVALID", "Layanan tidak aktif.");
+            if (product.Satuan.Trim().ToLowerInvariant() is "pcs" or "potong" or "piece" &&
+                requested.Quantity != decimal.Truncate(requested.Quantity))
+                throw BadRequest("LAUNDRY_PIECES_INTEGER", "Jumlah potong harus bilangan bulat.");
             ProductQuantityRules.Validate(
                 product,
                 requested.Quantity,
@@ -206,6 +224,7 @@ public sealed class LaundryService(
         });
 
         await db.SaveChangesAsync(cancellationToken);
+        if (tx is not null) await tx.CommitAsync(cancellationToken);
 
         return await GetByIdAsync(order.Id, cancellationToken);
     }
@@ -585,6 +604,7 @@ public sealed class LaundryService(
             PaymentStatus = order.PaymentStatus,
             TransactionId = order.TransactionId,
             Total = Money(order.Items.Sum(x => x.Subtotal)),
+            ServicePlan = order.ServicePlanJson is null ? null : JsonSerializer.Deserialize<LaundryPlanSnapshot>(order.ServicePlanJson),
             Notes = order.Notes,
             CancellationReason = order.CancellationReason,
             ReceivedAt = order.CreatedAt,

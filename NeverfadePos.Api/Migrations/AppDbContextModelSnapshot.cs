@@ -482,6 +482,8 @@ namespace NeverfadePos.Api.Migrations
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("ServicePlanJson").HasColumnType("text");
+
                     b.HasKey("Id");
 
                     b.HasIndex("CreatedByUserId");
@@ -760,6 +762,8 @@ namespace NeverfadePos.Api.Migrations
                     b.Property<string>("TimeZoneId")
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)");
+
+                    b.Property<string>("LaundryCalendarJson").HasColumnType("text");
 
                     b.HasKey("Id");
 
