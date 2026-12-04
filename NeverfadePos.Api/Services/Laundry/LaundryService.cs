@@ -195,6 +195,9 @@ public sealed class LaundryService(
             UpdatedAt = DateTime.UtcNow
         };
 
+        if (request.BagCount.HasValue || plan is not null)
+            order.BagsJson = JsonSerializer.Serialize(LaundryBags.Create(order.Id, request.BagCount ?? 1));
+
         foreach (var requested in groupedRequests)
         {
             var product = products[requested.ProductId];
@@ -269,6 +272,55 @@ public sealed class LaundryService(
         await db.SaveChangesAsync(cancellationToken);
         if (tx is not null) await tx.CommitAsync(cancellationToken);
 
+        return await GetByIdAsync(order.Id, cancellationToken);
+    }
+
+    public async Task<LaundryWorkOrderDto> FindBagAsync(string code, CancellationToken cancellationToken = default)
+    {
+        RequireWorkUser();
+        var parsed = LaundryBags.Parse(code);
+        var order = await LoadAsync(parsed.OrderId, false, cancellationToken);
+        if (!LaundryBags.Read(order.BagsJson).Any(x => x.Code == parsed.Code))
+            throw new KeyNotFoundException("Tas laundry tidak ditemukan.");
+        return Map(order);
+    }
+
+    private sealed record RackReceipt(string Code, Guid OutletId, Guid ActorId, string ExpectedRack, string Rack);
+    public async Task<LaundryWorkOrderDto> SetRackAsync(string code, LaundryRackRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var (tenantId, actorId) = RequireWorkUser();
+        var parsed = LaundryBags.Parse(code);
+        var rack = LaundryBags.NormalizeRack(request.Rack);
+        var expected = LaundryBags.NormalizeRack(request.ExpectedRack);
+        if (request.RequestId == Guid.Empty)
+            throw BadRequest("LAUNDRY_RACK_INVALID", "Referensi perubahan rak wajib diisi.");
+        await using var tx = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        await TenantStockLock.AcquireAsync(db, tenantId, cancellationToken);
+        var order = await LoadAsync(parsed.OrderId, true, cancellationToken);
+        var bags = LaundryBags.Read(order.BagsJson);
+        var bag = bags.SingleOrDefault(x => x.Code == parsed.Code)
+            ?? throw new KeyNotFoundException("Tas laundry tidak ditemukan.");
+        var key = $"LAUNDRY_RACK_{request.RequestId:N}";
+        var receipt = new RackReceipt(parsed.Code, RequireOutletId(), actorId, expected, rack);
+        var prior = await db.TenantAuditEvents.AsNoTracking().SingleOrDefaultAsync(x => x.EventType == key, cancellationToken);
+        if (prior is not null)
+        {
+            if (JsonSerializer.Deserialize<RackReceipt>(prior.Metadata!) != receipt)
+                throw Conflict("LAUNDRY_RACK_CONFLICT", "Referensi perubahan rak telah digunakan.");
+            return await GetByIdAsync(order.Id, cancellationToken);
+        }
+        if (order.Status is LaundryConstants.StatusCompleted or LaundryConstants.StatusCancelled)
+            throw Conflict("LAUNDRY_RACK_CLOSED", "Pesanan telah selesai atau dibatalkan.");
+        if ((bag.Rack ?? "") != expected)
+            throw Conflict("LAUNDRY_RACK_STALE", "Lokasi tas berubah. Muat ulang.");
+        order.BagsJson = JsonSerializer.Serialize(bags.Select(b => b.Code == parsed.Code
+            ? b with { Rack = rack.Length == 0 ? null : rack } : b).ToList());
+        order.UpdatedAt = DateTime.UtcNow;
+        db.TenantAuditEvents.Add(new TenantAuditEvent { TenantId = tenantId, ActorUserId = actorId,
+            EventType = key, Metadata = JsonSerializer.Serialize(receipt) });
+        await db.SaveChangesAsync(cancellationToken);
+        if (tx is not null) await tx.CommitAsync(cancellationToken);
         return await GetByIdAsync(order.Id, cancellationToken);
     }
 
@@ -649,6 +701,7 @@ public sealed class LaundryService(
             PaymentStatus = order.PaymentStatus,
             TransactionId = order.TransactionId,
             Total = Money(order.Items.Sum(x => x.Subtotal)),
+            Bags = LaundryBags.Read(order.BagsJson),
             ServicePlan = order.ServicePlanJson is null ? null : JsonSerializer.Deserialize<LaundryPlanSnapshot>(order.ServicePlanJson),
             Notes = order.Notes,
             CancellationReason = order.CancellationReason,

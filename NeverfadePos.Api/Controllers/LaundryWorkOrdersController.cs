@@ -8,7 +8,7 @@ using NeverfadePos.Api.Services.Laundry;
 namespace NeverfadePos.Api.Controllers;
 
 [ApiController]
-[Authorize]
+[Authorize(Roles = "owner,admin,kasir")]
 [RequireOutletScope]
 [Route("api/laundry/work-orders")]
 [RequireCapability(TenantCapabilities.WorkOrders)]
@@ -23,6 +23,14 @@ public sealed class LaundryWorkOrdersController(
         Ok(await laundryService.GetAllAsync(
             status,
             cancellationToken));
+
+    [HttpGet("bags/{code}")]
+    public async Task<ActionResult<LaundryWorkOrderDto>> FindBag(string code, CancellationToken cancellationToken) =>
+        Ok(await laundryService.FindBagAsync(code, cancellationToken));
+
+    [HttpPut("bags/{code}/rack")]
+    public async Task<ActionResult<LaundryWorkOrderDto>> SetRack(string code, LaundryRackRequest request, CancellationToken cancellationToken) =>
+        Ok(await laundryService.SetRackAsync(code, request, cancellationToken));
 
     [HttpGet("{id:guid}")]
     public async Task<ActionResult<LaundryWorkOrderDto>> GetById(

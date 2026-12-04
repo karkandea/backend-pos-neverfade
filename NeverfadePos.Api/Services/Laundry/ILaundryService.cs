@@ -12,6 +12,9 @@ public interface ILaundryService
         Guid id,
         CancellationToken cancellationToken = default);
 
+    Task<LaundryWorkOrderDto> FindBagAsync(string code, CancellationToken cancellationToken = default);
+    Task<LaundryWorkOrderDto> SetRackAsync(string code, LaundryRackRequest request, CancellationToken cancellationToken = default);
+
     Task<LaundryWorkOrderDto> CreateAsync(
         CreateLaundryWorkOrderRequestDto request,
         CancellationToken cancellationToken = default);

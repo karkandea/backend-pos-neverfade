@@ -22,6 +22,14 @@ public sealed class LaundryOperatorController(ILaundryService laundryService) : 
         return Ok(orders.Select(LaundryOperatorOrderDto.From).ToList());
     }
 
+    [HttpGet("bags/{code}")]
+    public async Task<ActionResult<LaundryOperatorOrderDto>> FindBag(string code, CancellationToken cancellationToken) =>
+        Ok(LaundryOperatorOrderDto.From(await laundryService.FindBagAsync(code, cancellationToken)));
+
+    [HttpPut("bags/{code}/rack")]
+    public async Task<ActionResult<LaundryOperatorOrderDto>> SetRack(string code, LaundryRackRequest request, CancellationToken cancellationToken) =>
+        Ok(LaundryOperatorOrderDto.From(await laundryService.SetRackAsync(code, request, cancellationToken)));
+
     [HttpGet("{id:guid}")]
     public async Task<ActionResult<LaundryOperatorOrderDto>> GetById(
         Guid id, CancellationToken cancellationToken) =>

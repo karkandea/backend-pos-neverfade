@@ -4,6 +4,7 @@ namespace NeverfadePos.Api.DTOs.Laundry;
 public sealed class LaundryOperatorOrderDto
 {
     public Guid Id { get; set; }
+    public List<LaundryBagDto> Bags { get; set; } = [];
     public string OrderNumber { get; set; } = string.Empty;
     public string CustomerName { get; set; } = string.Empty;
     public string Status { get; set; } = string.Empty;
@@ -15,7 +16,7 @@ public sealed class LaundryOperatorOrderDto
 
     public static LaundryOperatorOrderDto From(LaundryWorkOrderDto source) => new()
     {
-        Id = source.Id, OrderNumber = source.OrderNumber,
+        Id = source.Id, Bags = source.Bags, OrderNumber = source.OrderNumber,
         CustomerName = source.CustomerName, Status = source.Status,
         Notes = source.Notes, ReceivedAt = source.ReceivedAt,
         PromisedAt = source.PromisedAt, UpdatedAt = source.UpdatedAt,
