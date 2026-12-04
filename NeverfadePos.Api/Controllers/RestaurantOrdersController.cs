@@ -94,6 +94,19 @@ public sealed class RestaurantOrdersController(
         RestaurantSplitRequest request, CancellationToken cancellationToken) =>
         Ok(await restaurantService.CreateSplitAsync(orderId, request, cancellationToken));
 
+    [HttpPost("{orderId:guid}/split/{checkId:guid}/prepare")]
+    [Authorize(Roles = "owner,admin,kasir")]
+    public async Task<ActionResult<RestaurantOrderDto>> PrepareCheck(Guid orderId, Guid checkId,
+        PrepareRestaurantCheck request, CancellationToken cancellationToken) =>
+        Ok(await restaurantService.PrepareCheckAsync(orderId, checkId, request, cancellationToken));
+
+    [HttpPost("{orderId:guid}/split/{checkId:guid}/abandon")]
+    [Authorize(Roles = "owner,admin")]
+    [RequireRecentSharedDeviceReauth]
+    public async Task<ActionResult<RestaurantOrderDto>> AbandonCheck(Guid orderId, Guid checkId,
+        AbandonRestaurantCheck request, CancellationToken cancellationToken) =>
+        Ok(await restaurantService.AbandonCheckAsync(orderId, checkId, request, cancellationToken));
+
     [HttpPost("{orderId:guid}/split/reset")]
     [Authorize(Roles = "owner,admin")]
     [RequireRecentSharedDeviceReauth]

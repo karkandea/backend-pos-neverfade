@@ -48,6 +48,8 @@ public interface IRestaurantService
         CancellationToken cancellationToken = default, long? expectedVersion = null);
 
     Task<RestaurantOrderDto> CreateSplitAsync(Guid orderId, RestaurantSplitRequest request, CancellationToken cancellationToken = default);
+    Task<RestaurantOrderDto> PrepareCheckAsync(Guid orderId, Guid checkId, PrepareRestaurantCheck request, CancellationToken cancellationToken = default);
+    Task<RestaurantOrderDto> AbandonCheckAsync(Guid orderId, Guid checkId, AbandonRestaurantCheck request, CancellationToken cancellationToken = default);
     Task<RestaurantOrderDto> ResetSplitAsync(Guid orderId, RestaurantSplitReset request, CancellationToken cancellationToken = default);
 
     Task<RestaurantOrderDto> MoveTableAsync(Guid orderId, MoveRestaurantTableRequestDto request,

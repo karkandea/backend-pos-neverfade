@@ -165,7 +165,8 @@ public sealed class TransactionService(
         RestaurantSplitPlan? splitPlan = null;
         RestaurantCheck? check = null;
         Dictionary<Guid, RestaurantCheckLine>? checkLines = null;
-        if (request.RestaurantCheckId.HasValue != request.RestaurantSplitPlanId.HasValue ||
+        if (request.RestaurantCashAttemptId.HasValue != request.RestaurantCheckId.HasValue ||
+            request.RestaurantCheckId.HasValue != request.RestaurantSplitPlanId.HasValue ||
             request.RestaurantCheckId.HasValue && !request.RestaurantOrderId.HasValue)
             throw new TenantApiException(422, "RESTAURANT_CHECK_INVALID", "Referensi tagihan tidak lengkap.");
 
@@ -184,6 +185,9 @@ public sealed class TransactionService(
                     throw new TenantApiException(409, "RESTAURANT_SPLIT_STALE", "Pembagian tagihan berubah.");
                 check = splitPlan.Checks.SingleOrDefault(x => x.Id == request.RestaurantCheckId)
                     ?? throw new KeyNotFoundException("Tagihan tidak ditemukan.");
+                if (check.CashAttempt is not { } attempt || attempt.Id != request.RestaurantCashAttemptId ||
+                    attempt.ActorId != currentUser.UserId.Value || attempt.Cash != request.Dibayar)
+                    throw new TenantApiException(409, "RESTAURANT_CASH_PENDING", "Siapkan atau pulihkan percobaan pembayaran yang sama.");
                 if (request.CustomerId.HasValue)
                     throw new TenantApiException(422, "RESTAURANT_CHECK_UNSUPPORTED", "Split tunai sementara tanpa poin pelanggan.");
                 if (request.Disc != splitPlan.DiscountRate || request.Tax != (splitPlan.TaxRate ?? 0m) ||
@@ -217,7 +221,7 @@ public sealed class TransactionService(
                 throw new TenantApiException(409, "RESTAURANT_ORDER_STALE", "Pesanan berubah atau tidak aktif. Muat ulang.");
             if (check is not null)
             {
-                if (splitPlan!.TaxRate is null && !splitPlan.Checks.Any(x => x.TransactionId.HasValue))
+                if (splitPlan!.TaxRate is null && check.CashAttempt is null && !splitPlan.Checks.Any(x => x.TransactionId.HasValue))
                 {
                     var settings = await db.Settings.AsNoTracking().FirstAsync(cancellationToken);
                     if (settings.ShowTax && settings.DefaultTax != 0)
@@ -242,6 +246,8 @@ public sealed class TransactionService(
         var shift = await db.RegisterShifts.SingleOrDefaultAsync(x =>
             x.OutletId == activeOutlet && x.CashierId == currentUser.UserId.Value && x.ClosedAt == null,
             cancellationToken);
+        if (check is not null && check.CashAttempt!.ShiftId != shift?.Id)
+            throw new TenantApiException(409, "RESTAURANT_CASH_SHIFT_CHANGED", "Shift pembayaran berubah. Hubungi owner/admin.");
         if (shift is null && RegisterShiftPolicy.Enabled(configuration, currentUser.TenantId.Value))
             throw new TenantApiException(409, "REGISTER_SHIFT_REQUIRED", "Buka shift sebelum menerima pembayaran tunai.");
 

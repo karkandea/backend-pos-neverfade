@@ -54,11 +54,37 @@ public sealed class RestaurantFnbTests
         var plan=current.SplitPlan!;
         foreach(var check in plan.Checks)
         {
-            var payload=new CreateTransactionDto {
+            var preparePath=root+"/split/"+check.Id+"/prepare";
+            var attempt=new PrepareRestaurantCheck(plan.Id,Guid.NewGuid(),current.Version,check.Total??check.Subtotal);
+            var prepared=await cashier.PostAsJsonAsync(preparePath,attempt);
+            Assert.Equal(HttpStatusCode.OK,prepared.StatusCode);
+            current=(await prepared.Content.ReadFromJsonAsync<RestaurantOrderDto>())!;
+            Assert.Equal(attempt.AttemptId,current.SplitPlan!.Checks.Single(c=>c.Id==check.Id).CashAttempt!.Id);
+            Assert.Equal(HttpStatusCode.OK,(await cashier.PostAsJsonAsync(preparePath,attempt)).StatusCode);
+            Assert.Equal(HttpStatusCode.Conflict,(await owner.PostAsJsonAsync(preparePath,attempt)).StatusCode);
+            Assert.Equal(HttpStatusCode.Conflict,(await owner.PostAsJsonAsync(root+"/split/reset",new RestaurantSplitReset(plan.Id,current.Version))).StatusCode);
+            if(check.Number==1)
+            {
+                var abandonPath=root+"/split/"+check.Id+"/abandon";
+                var abandon=new AbandonRestaurantCheck(plan.Id,attempt.AttemptId,"Fixture: no cash received");
+                Assert.Equal(HttpStatusCode.Forbidden,(await cashier.PostAsJsonAsync(abandonPath,abandon)).StatusCode);
+                var released=await owner.PostAsJsonAsync(abandonPath,abandon);
+                Assert.Equal(HttpStatusCode.OK,released.StatusCode);
+                current=(await released.Content.ReadFromJsonAsync<RestaurantOrderDto>())!;
+                Assert.Null(current.SplitPlan!.Checks.Single(c=>c.Id==check.Id).CashAttempt);
+                attempt=attempt with { AttemptId=Guid.NewGuid(),ExpectedVersion=current.Version };
+                prepared=await cashier.PostAsJsonAsync(preparePath,attempt);
+                Assert.Equal(HttpStatusCode.OK,prepared.StatusCode);
+                current=(await prepared.Content.ReadFromJsonAsync<RestaurantOrderDto>())!;
+            }
+            var payload=new CreateTransactionDto { RestaurantCashAttemptId=attempt.AttemptId,
                 RestaurantOrderId=order.Id,RestaurantOrderVersion=current.Version,RestaurantSplitPlanId=plan.Id,RestaurantCheckId=check.Id,
                 Items=check.Lines.Select(l=>new CreateTransactionItemDto{Id=l.ProductId,RestaurantOrderItemId=l.ItemId,Nama=l.Name,Qty=l.Quantity,Quantity=l.Quantity,HargaJual=l.UnitPrice,Subtotal=l.Subtotal}).ToList(),
                 Subtotal=check.Subtotal,Total=check.Subtotal,Dibayar=check.Subtotal,MetodePembayaran="tunai"
             };
+            payload.RestaurantCashAttemptId=Guid.NewGuid();
+            Assert.Equal(HttpStatusCode.Conflict,(await cashier.PostAsJsonAsync("/api/transactions",payload)).StatusCode);
+            payload.RestaurantCashAttemptId=attempt.AttemptId;
             var paid=await cashier.PostAsJsonAsync("/api/transactions",payload);
             Assert.Equal(HttpStatusCode.OK,paid.StatusCode);
             var receipt=(await paid.Content.ReadFromJsonAsync<TransactionDto>())!;

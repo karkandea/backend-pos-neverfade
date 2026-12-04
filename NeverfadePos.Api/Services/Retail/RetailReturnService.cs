@@ -79,6 +79,8 @@ public sealed class RetailReturnService(
             .SingleOrDefaultAsync(x => x.Id == request.TransactionId && x.OutletId == outletId, cancellationToken)
             ?? throw new KeyNotFoundException("Transaksi asal tidak ditemukan.");
 
+        if (transaction.Items.Any(x => x.PriceSource == "restaurant"))
+            throw new InvalidOperationException("Refund restoran membutuhkan rekonsiliasi tagihan khusus; retur retail tidak tersedia.");
         if (transaction.Status != TransactionStatuses.Paid)
             throw new InvalidOperationException("Hanya transaksi paid yang dapat diretur atau ditukar.");
 

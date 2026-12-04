@@ -9,6 +9,7 @@ public sealed class CreateTransactionDto
     public long? RestaurantOrderVersion { get; set; }
     public Guid? RestaurantCheckId { get; set; }
     public Guid? RestaurantSplitPlanId { get; set; }
+    public Guid? RestaurantCashAttemptId { get; set; }
 
     public Guid? CustomerId { get; set; }
 

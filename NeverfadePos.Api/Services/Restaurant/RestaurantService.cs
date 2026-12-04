@@ -14,7 +14,7 @@ namespace NeverfadePos.Api.Services.Restaurant;
 public sealed class RestaurantService(
     AppDbContext db,
     CurrentUser currentUser,
-    IOutletExecutionContext outletContext, IStockBalanceService stock)
+    IOutletExecutionContext outletContext, IStockBalanceService stock, IConfiguration configuration)
     : IRestaurantService
 {
     public async Task<IReadOnlyList<RestaurantTableDto>> GetTablesAsync(
@@ -501,6 +501,88 @@ public sealed class RestaurantService(
         return MapOrder(order);
     }
 
+    public async Task<RestaurantOrderDto> PrepareCheckAsync(Guid orderId, Guid checkId,
+        PrepareRestaurantCheck request, CancellationToken cancellationToken = default)
+    {
+        var (tenantId, actorId) = RequireUser();
+        await using var tx = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        await TenantStockLock.AcquireAsync(db, tenantId, cancellationToken);
+        var order = await LoadOrderAsync(orderId, true, cancellationToken);
+        var plan = RestaurantSplitRules.Read(order.SplitPlanJson);
+        if (plan is null || plan.Id != request.PlanId || order.Status != RestaurantConstants.OrderOpen)
+            throw Conflict("RESTAURANT_SPLIT_STALE", "Pembagian tagihan berubah atau sudah selesai.");
+        var check = plan.Checks.SingleOrDefault(x => x.Id == checkId) ?? throw new KeyNotFoundException("Tagihan tidak ditemukan.");
+        if (check.TransactionId.HasValue) throw Conflict("RESTAURANT_ALREADY_PAID", "Tagihan sudah dibayar.");
+        if (check.CashAttempt is { } prior)
+        {
+            if (prior.Id == request.AttemptId && prior.ActorId == actorId && prior.Cash == request.Cash)
+                return MapOrder(order);
+            throw Conflict("RESTAURANT_CASH_PENDING", "Percobaan pembayaran sudah aktif. Selesaikan atau pulihkan dahulu.");
+        }
+        EnsureVersion(order, request.ExpectedVersion);
+        if (request.AttemptId == Guid.Empty || request.Cash < (check.Total ?? check.Subtotal) ||
+            request.Cash > 1000000000000m || decimal.Round(request.Cash, 2) != request.Cash)
+            throw new TenantApiException(422, "RESTAURANT_CASH_INVALID", "Nominal tunai tidak valid.");
+        var key = $"RESTAURANT_PREPARE_{request.AttemptId:N}";
+        if (await db.TenantAuditEvents.AnyAsync(x => x.EventType == key, cancellationToken))
+            throw Conflict("RESTAURANT_CASH_PENDING", "Referensi pembayaran sudah pernah digunakan.");
+        if (plan.TaxRate is null && !plan.Checks.Any(x => x.TransactionId.HasValue))
+        {
+            var settings = await db.Settings.AsNoTracking().FirstAsync(cancellationToken);
+            if (settings.ShowTax && settings.DefaultTax != 0)
+                throw Conflict("RESTAURANT_SPLIT_TAX_PENDING", "Reset pembagian lama sebelum menerima uang.");
+        }
+        var shift = await db.RegisterShifts.AsNoTracking().SingleOrDefaultAsync(x =>
+            x.OutletId == RequireOutletId() && x.CashierId == actorId && x.ClosedAt == null, cancellationToken);
+        if (shift is null && RegisterShiftPolicy.Enabled(configuration, tenantId))
+            throw Conflict("REGISTER_SHIFT_REQUIRED", "Buka shift sebelum menerima pembayaran tunai.");
+        var plans = await db.RestaurantOrders.AsNoTracking().Where(x => x.OutletId == RequireOutletId() &&
+            x.Status == RestaurantConstants.OrderOpen && x.SplitPlanJson != null)
+            .Select(x => x.SplitPlanJson).ToListAsync(cancellationToken);
+        if (plans.Any(json => RestaurantSplitRules.Read(json)!.Checks.Any(c =>
+            !c.TransactionId.HasValue && c.CashAttempt?.ActorId == actorId)))
+            throw Conflict("RESTAURANT_CASH_PENDING", "Selesaikan percobaan pembayaran Anda yang lain dahulu.");
+        var attempt = new RestaurantCashAttempt(request.AttemptId, actorId, shift?.Id, request.Cash, DateTime.UtcNow);
+        order.SplitPlanJson = JsonSerializer.Serialize(plan with {
+            Checks = plan.Checks.Select(c => c.Id == checkId ? c with { CashAttempt = attempt } : c).ToList()
+        });
+        order.Version++;
+        order.UpdatedAt = DateTime.UtcNow;
+        db.TenantAuditEvents.Add(new TenantAuditEvent { TenantId = tenantId, ActorUserId = actorId,
+            EventType = key, Metadata = JsonSerializer.Serialize(new { orderId, checkId, planId = plan.Id, attempt }) });
+        await db.SaveChangesAsync(cancellationToken);
+        if (tx is not null) await tx.CommitAsync(cancellationToken);
+        return MapOrder(order);
+    }
+
+    public async Task<RestaurantOrderDto> AbandonCheckAsync(Guid orderId, Guid checkId,
+        AbandonRestaurantCheck request, CancellationToken cancellationToken = default)
+    {
+        var (tenantId, actorId) = RequireAdmin();
+        var reason = request.Reason?.Trim() ?? "";
+        if (reason.Length < 3 || reason.Length > 200)
+            throw new TenantApiException(422, "RESTAURANT_CASH_INVALID", "Alasan rekonsiliasi wajib diisi.");
+        await using var tx = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        await TenantStockLock.AcquireAsync(db, tenantId, cancellationToken);
+        var order = await LoadOrderAsync(orderId, true, cancellationToken);
+        var plan = RestaurantSplitRules.Read(order.SplitPlanJson);
+        var check = plan?.Checks.SingleOrDefault(x => x.Id == checkId);
+        if (plan is null || plan.Id != request.PlanId || order.Status != RestaurantConstants.OrderOpen ||
+            check is null || check.TransactionId.HasValue || check.CashAttempt?.Id != request.AttemptId)
+            throw Conflict("RESTAURANT_CASH_STALE", "Percobaan sudah berubah atau dibayar. Periksa status.");
+        order.SplitPlanJson = JsonSerializer.Serialize(plan with {
+            Checks = plan.Checks.Select(c => c.Id == checkId ? c with { CashAttempt = null } : c).ToList()
+        });
+        order.Version++;
+        order.UpdatedAt = DateTime.UtcNow;
+        db.TenantAuditEvents.Add(new TenantAuditEvent { TenantId = tenantId, ActorUserId = actorId,
+            EventType = "RESTAURANT_CASH_ABANDONED", Metadata = JsonSerializer.Serialize(new {
+                orderId, checkId, planId = plan.Id, attempt = check.CashAttempt, reason }) });
+        await db.SaveChangesAsync(cancellationToken);
+        if (tx is not null) await tx.CommitAsync(cancellationToken);
+        return MapOrder(order);
+    }
+
     public async Task<RestaurantOrderDto> ResetSplitAsync(Guid orderId, RestaurantSplitReset request,
         CancellationToken cancellationToken = default)
     {
@@ -512,7 +594,7 @@ public sealed class RestaurantService(
         if (plan is null || plan.Id != request.PlanId)
             throw Conflict("RESTAURANT_SPLIT_STALE", "Pembagian tagihan sudah berubah.");
         if (order.Status != RestaurantConstants.OrderOpen || order.TransactionId.HasValue ||
-            plan.Checks.Any(x => x.TransactionId.HasValue))
+            plan.Checks.Any(x => x.TransactionId.HasValue || x.CashAttempt != null))
             throw Conflict("RESTAURANT_SPLIT_PAID", "Tagihan yang sudah dibayar tidak dapat direset.");
         EnsureVersion(order, request.ExpectedVersion);
         order.SplitPlanJson = null;

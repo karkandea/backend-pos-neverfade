@@ -9,6 +9,7 @@ using NeverfadePos.Api.Data;
 using NeverfadePos.Api.Entities;
 using NeverfadePos.Api.Services.Outlet;
 using NeverfadePos.Api.Services.Sales;
+using NeverfadePos.Api.Services.Restaurant;
 
 namespace NeverfadePos.Api.Controllers;
 
@@ -171,6 +172,12 @@ public sealed class RegisterShiftsController(AppDbContext db, CurrentUser actor,
             x.CreatedByUserId == shift.CashierId && x.Status == "quoted" && x.PreparedAt != null &&
             x.IdempotencyKey != null, ct))
             throw Conflict("SHIFT_CASH_ATTEMPT_PENDING", "Pulihkan atau selesaikan transaksi tunai yang belum pasti sebelum menutup shift.");
+        var splitPlans = await db.RestaurantOrders.AsNoTracking().Where(x =>
+            x.OutletId == OutletId && x.Status == RestaurantConstants.OrderOpen && x.SplitPlanJson != null)
+            .Select(x => x.SplitPlanJson).ToListAsync(ct);
+        if (splitPlans.Any(json => RestaurantSplitRules.Read(json)!.Checks.Any(c =>
+            !c.TransactionId.HasValue && c.CashAttempt?.ActorId == shift.CashierId)))
+            throw Conflict("SHIFT_CASH_ATTEMPT_PENDING", "Selesaikan pembayaran split yang belum pasti sebelum menutup shift.");
         var summary = await Summary(shift, ct);
         if (req.ExpectedCash.HasValue && req.ExpectedCash.Value != summary.ExpectedCash)
             throw Conflict("SHIFT_EXPECTED_CHANGED", "Kas ekspektasi berubah. Muat ulang sebelum menutup shift.");
