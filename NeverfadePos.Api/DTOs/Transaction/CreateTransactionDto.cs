@@ -7,6 +7,8 @@ public sealed class CreateTransactionDto
     public Guid? OutletId { get; set; }
     public Guid? RestaurantOrderId { get; set; }
     public long? RestaurantOrderVersion { get; set; }
+    public Guid? RestaurantCheckId { get; set; }
+    public Guid? RestaurantSplitPlanId { get; set; }
 
     public Guid? CustomerId { get; set; }
 

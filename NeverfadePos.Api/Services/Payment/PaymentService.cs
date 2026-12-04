@@ -45,7 +45,8 @@ internal sealed class PaymentService(
         CreateTransactionDto request,
         CancellationToken cancellationToken = default)
     {
-        if (request.RestaurantOrderId.HasValue || request.RestaurantOrderVersion.HasValue ||
+        if (request.RestaurantCheckId.HasValue || request.RestaurantSplitPlanId.HasValue ||
+            request.RestaurantOrderId.HasValue || request.RestaurantOrderVersion.HasValue ||
             request.Items.Any(x => x.RestaurantOrderItemId.HasValue))
             throw new TenantApiException(422, "RESTAURANT_CASH_ONLY", "Pembayaran restoran saat ini hanya mendukung tunai.");
 

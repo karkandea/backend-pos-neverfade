@@ -4,6 +4,7 @@ using NeverfadePos.Api.Auth;
 using NeverfadePos.Api.Common;
 using NeverfadePos.Api.Data;
 using NeverfadePos.Api.DTOs.Transaction;
+using NeverfadePos.Api.DTOs.Restaurant;
 using NeverfadePos.Api.Entities;
 using NeverfadePos.Api.Services.Retail;
 using NeverfadePos.Api.Services.Restaurant;
@@ -161,6 +162,13 @@ public sealed class TransactionService(
             ?? throw new InvalidOperationException("Cash sale requires outlet scope.");
         RestaurantOrder? restaurant = null;
         Dictionary<Guid, RestaurantOrderItem>? restaurantItems = null;
+        RestaurantSplitPlan? splitPlan = null;
+        RestaurantCheck? check = null;
+        Dictionary<Guid, RestaurantCheckLine>? checkLines = null;
+        if (request.RestaurantCheckId.HasValue != request.RestaurantSplitPlanId.HasValue ||
+            request.RestaurantCheckId.HasValue && !request.RestaurantOrderId.HasValue)
+            throw new TenantApiException(422, "RESTAURANT_CHECK_INVALID", "Referensi tagihan tidak lengkap.");
+
         if (request.RestaurantOrderId.HasValue || request.RestaurantOrderVersion.HasValue)
         {
             if (!request.RestaurantOrderId.HasValue || request.RestaurantOrderVersion is null ||
@@ -169,7 +177,22 @@ public sealed class TransactionService(
             restaurant = await db.RestaurantOrders.Include(x => x.Items).SingleOrDefaultAsync(x =>
                 x.Id == request.RestaurantOrderId && x.OutletId == activeOutlet, cancellationToken)
                 ?? throw new KeyNotFoundException("Pesanan restoran tidak ditemukan.");
-            if (restaurant.Status == RestaurantConstants.OrderClosed && restaurant.TransactionId is Guid paidId)
+            splitPlan = RestaurantSplitRules.Read(restaurant.SplitPlanJson);
+            if (request.RestaurantCheckId.HasValue)
+            {
+                if (splitPlan is null || splitPlan.Id != request.RestaurantSplitPlanId)
+                    throw new TenantApiException(409, "RESTAURANT_SPLIT_STALE", "Pembagian tagihan berubah.");
+                check = splitPlan.Checks.SingleOrDefault(x => x.Id == request.RestaurantCheckId)
+                    ?? throw new KeyNotFoundException("Tagihan tidak ditemukan.");
+                if (request.Disc != 0 || request.Tax != 0 || request.DiscAmt != 0 || request.TaxAmt != 0 ||
+                    request.CustomerId.HasValue)
+                    throw new TenantApiException(422, "RESTAURANT_CHECK_UNSUPPORTED", "Split tunai sementara tanpa diskon, pajak, dan poin pelanggan.");
+            }
+            else if (splitPlan is not null)
+                RestaurantSplitRules.EnsureNotSplit(restaurant);
+            var existingPayment = check?.TransactionId ?? (splitPlan is null &&
+                restaurant.Status == RestaurantConstants.OrderClosed ? restaurant.TransactionId : null);
+            if (existingPayment is Guid paidId)
             {
                 var paidSale = await db.Transactions.AsNoTracking().Include(x => x.Items).SingleAsync(x => x.Id == paidId && x.OutletId == activeOutlet, cancellationToken);
                 if (paidSale.KasirId != currentUser.UserId.Value || paidSale.Status != TransactionStatuses.Paid ||
@@ -188,9 +211,23 @@ public sealed class TransactionService(
             }
             if (restaurant.Status != RestaurantConstants.OrderOpen || restaurant.Version != request.RestaurantOrderVersion.Value)
                 throw new TenantApiException(409, "RESTAURANT_ORDER_STALE", "Pesanan berubah atau tidak aktif. Muat ulang.");
-            RestaurantSplitRules.EnsureNotSplit(restaurant);
+            if (check is not null)
+            {
+                var settings = await db.Settings.AsNoTracking().FirstAsync(cancellationToken);
+                if (!splitPlan!.Checks.Any(x => x.TransactionId.HasValue) && settings.ShowTax && settings.DefaultTax != 0)
+                    throw new TenantApiException(409, "RESTAURANT_SPLIT_TAX_PENDING", "Pembagian pajak belum tersedia. Jangan terima pembayaran split.");
+                checkLines = check.Lines.ToDictionary(x => x.ItemId);
+            }
             restaurantItems = restaurant.Items.Where(x => x.KitchenStatus != RestaurantConstants.KitchenCancelled)
                 .ToDictionary(x => x.Id);
+            if (checkLines is not null)
+            {
+                if (checkLines.Values.Any(x => !restaurantItems.TryGetValue(x.ItemId, out var original) ||
+                    original.ProductId != x.ProductId || original.HargaJual != x.UnitPrice ||
+                    x.Quantity < 1 || x.Quantity > original.Qty))
+                    throw new TenantApiException(409, "RESTAURANT_CHECK_INVALID", "Snapshot tagihan tidak sesuai pesanan.");
+                restaurantItems = restaurantItems.Where(x => checkLines.ContainsKey(x.Key)).ToDictionary(x => x.Key, x => x.Value);
+            }
             if (restaurantItems.Count == 0 || restaurantItems.Values.Any(x => x.KitchenStatus == RestaurantConstants.KitchenDraft) ||
                 request.Items.Count != restaurantItems.Count)
                 throw new TenantApiException(409, "RESTAURANT_CHECKOUT_INVALID", "Seluruh item aktif harus dikirim ke dapur sebelum pembayaran.");
@@ -231,8 +268,9 @@ public sealed class TransactionService(
             {
                 if (!item.RestaurantOrderItemId.HasValue ||
                     !restaurantItems.TryGetValue(item.RestaurantOrderItemId.Value, out orderItem) ||
-                    orderItem.ProductId != item.Id || orderItem.Qty != item.Qty ||
-                    (item.Quantity.HasValue && item.Quantity != orderItem.Qty) ||
+                    orderItem.ProductId != item.Id ||
+                    item.Qty != (checkLines is null ? orderItem.Qty : checkLines[orderItem.Id].Quantity) ||
+                    (item.Quantity.HasValue && item.Quantity != item.Qty) ||
                     item.ProductVariantId.HasValue || item.PriceLevelId.HasValue)
                     throw new TenantApiException(409, "RESTAURANT_ITEM_MISMATCH", "Item pembayaran tidak sesuai pesanan.");
                 restaurantItems.Remove(orderItem.Id);
@@ -553,7 +591,30 @@ public sealed class TransactionService(
             customer.TotalTransaksi++;
         }
 
-        if (restaurant is not null)
+        if (restaurant is not null && check is not null && splitPlan is not null)
+        {
+            var paid = check with { TransactionId = entity.Id, PaidAt = DateTime.UtcNow,
+                PaidBy = currentUser.UserId.Value, TransactionNo = entity.NoTrx };
+            var checks = splitPlan.Checks.Select(x => x.Id == check.Id ? paid : x).ToList();
+            restaurant.SplitPlanJson = JsonSerializer.Serialize(splitPlan with { Checks = checks });
+            restaurant.UpdatedAt = DateTime.UtcNow;
+            restaurant.Version++;
+            if (checks.All(x => x.TransactionId.HasValue))
+            {
+                restaurant.Status = RestaurantConstants.OrderClosed;
+                restaurant.ClosedAt = restaurant.UpdatedAt;
+                // All receipts remain in the plan. The legacy single transaction field is not used.
+            }
+            db.TenantAuditEvents.Add(new TenantAuditEvent
+            {
+                TenantId = entity.TenantId, ActorUserId = currentUser.UserId,
+                EventType = "RESTAURANT_CHECK_PAID",
+                Metadata = JsonSerializer.Serialize(new { orderId = restaurant.Id, planId = splitPlan.Id,
+                    checkId = check.Id, transactionId = entity.Id, transactionNo = entity.NoTrx,
+                    total = entity.Total, remaining = checks.Where(x => !x.TransactionId.HasValue).Sum(x => x.Subtotal) })
+            });
+        }
+        else if (restaurant is not null)
         {
             restaurant.TransactionId = entity.Id;
             restaurant.Status = RestaurantConstants.OrderClosed;

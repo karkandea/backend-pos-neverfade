@@ -33,6 +33,45 @@ public sealed class RestaurantFnbTests
     }
 
     [Fact]
+    public async Task S6_CashChecks_CloseOnlyWhenAllPaid()
+    {
+        await using var factory = new RestaurantApiFactory();
+        await EnableFoodBeverageAsync(factory);
+        var product = await SeedProductAsync(factory);
+        using var owner = await CreateTenantClientAsync(factory, "owner", "owner123");
+        using var cashier = await CreateTenantClientAsync(factory, "kasir", "kasir123");
+        var table = await CreateTableAsync(owner, "S6-CASH", "Split cash");
+        var order = await OpenOrderAsync(cashier, table.Id);
+        var root = $"/api/restaurant/orders/{order.Id}";
+        Assert.Equal(HttpStatusCode.OK,(await cashier.PostAsJsonAsync(root+"/items",new {productId=product.Id,qty=3})).StatusCode);
+        var sent=await cashier.PostAsync(root+"/send-to-kitchen",null);
+        Assert.Equal(HttpStatusCode.OK,sent.StatusCode);
+        var queued=(await sent.Content.ReadFromJsonAsync<RestaurantOrderDto>())!;
+        var item=Assert.Single(queued.Items);
+        var allocated=await cashier.PostAsJsonAsync(root+"/split",new RestaurantSplitRequest(Guid.NewGuid(),queued.Version,new(){new(){new(item.Id,1)},new(){new(item.Id,2)}}));
+        Assert.Equal(HttpStatusCode.OK,allocated.StatusCode);
+        var current=(await allocated.Content.ReadFromJsonAsync<RestaurantOrderDto>())!;
+        var plan=current.SplitPlan!;
+        foreach(var check in plan.Checks)
+        {
+            var payload=new CreateTransactionDto {
+                RestaurantOrderId=order.Id,RestaurantOrderVersion=current.Version,RestaurantSplitPlanId=plan.Id,RestaurantCheckId=check.Id,
+                Items=check.Lines.Select(l=>new CreateTransactionItemDto{Id=l.ProductId,RestaurantOrderItemId=l.ItemId,Nama=l.Name,Qty=l.Quantity,Quantity=l.Quantity,HargaJual=l.UnitPrice,Subtotal=l.Subtotal}).ToList(),
+                Subtotal=check.Subtotal,Total=check.Subtotal,Dibayar=check.Subtotal,MetodePembayaran="tunai"
+            };
+            var paid=await cashier.PostAsJsonAsync("/api/transactions",payload);
+            Assert.Equal(HttpStatusCode.OK,paid.StatusCode);
+            var receipt=(await paid.Content.ReadFromJsonAsync<TransactionDto>())!;
+            var replay=await cashier.PostAsJsonAsync("/api/transactions",payload);
+            Assert.Equal(HttpStatusCode.OK,replay.StatusCode);
+            Assert.Equal(receipt.Id,(await replay.Content.ReadFromJsonAsync<TransactionDto>())!.Id);
+            current=(await cashier.GetFromJsonAsync<RestaurantOrderDto>(root))!;
+            Assert.Equal(receipt.Id,current.SplitPlan!.Checks.Single(x=>x.Id==check.Id).TransactionId);
+            Assert.Equal(check.Number==1?RestaurantConstants.OrderOpen:RestaurantConstants.OrderClosed,current.Status);
+        }
+    }
+
+    [Fact]
     public async Task S6_MoveTable_PreservesSentItems_RejectsOccupiedTarget_AndReplays()
     {
         await using var factory = new RestaurantApiFactory();
