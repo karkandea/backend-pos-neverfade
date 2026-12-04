@@ -184,9 +184,12 @@ public sealed class TransactionService(
                     throw new TenantApiException(409, "RESTAURANT_SPLIT_STALE", "Pembagian tagihan berubah.");
                 check = splitPlan.Checks.SingleOrDefault(x => x.Id == request.RestaurantCheckId)
                     ?? throw new KeyNotFoundException("Tagihan tidak ditemukan.");
-                if (request.Disc != 0 || request.Tax != 0 || request.DiscAmt != 0 || request.TaxAmt != 0 ||
-                    request.CustomerId.HasValue)
-                    throw new TenantApiException(422, "RESTAURANT_CHECK_UNSUPPORTED", "Split tunai sementara tanpa diskon, pajak, dan poin pelanggan.");
+                if (request.CustomerId.HasValue)
+                    throw new TenantApiException(422, "RESTAURANT_CHECK_UNSUPPORTED", "Split tunai sementara tanpa poin pelanggan.");
+                if (request.Disc != splitPlan.DiscountRate || request.Tax != (splitPlan.TaxRate ?? 0m) ||
+                    request.DiscAmt != check.DiscountAmount || request.TaxAmt != check.TaxAmount ||
+                    request.Total != (check.Total ?? check.Subtotal))
+                    throw new TenantApiException(409, "RESTAURANT_CHECK_AMOUNT_MISMATCH", "Nominal harus sesuai snapshot tagihan.");
             }
             else if (splitPlan is not null)
                 RestaurantSplitRules.EnsureNotSplit(restaurant);
@@ -200,6 +203,7 @@ public sealed class TransactionService(
                     paidSale.Total != Money(request.Total) || paidSale.Dibayar != Money(request.Dibayar) ||
                     paidSale.CustomerId != request.CustomerId || paidSale.Disc != request.Disc || paidSale.Tax != request.Tax ||
                     paidSale.Subtotal != Money(request.Subtotal) || paidSale.Kembalian != Money(request.Kembalian) ||
+                    paidSale.DiscAmt != Money(request.DiscAmt) || paidSale.TaxAmt != Money(request.TaxAmt) ||
                     paidSale.Items.Count != request.Items.Count ||
                     request.Items.Select(x => x.RestaurantOrderItemId).Distinct().Count() != request.Items.Count ||
                     !request.Items.All(x => x.RestaurantOrderItemId is Guid lineId && paidSale.Items.Any(y =>
@@ -213,9 +217,12 @@ public sealed class TransactionService(
                 throw new TenantApiException(409, "RESTAURANT_ORDER_STALE", "Pesanan berubah atau tidak aktif. Muat ulang.");
             if (check is not null)
             {
-                var settings = await db.Settings.AsNoTracking().FirstAsync(cancellationToken);
-                if (!splitPlan!.Checks.Any(x => x.TransactionId.HasValue) && settings.ShowTax && settings.DefaultTax != 0)
-                    throw new TenantApiException(409, "RESTAURANT_SPLIT_TAX_PENDING", "Pembagian pajak belum tersedia. Jangan terima pembayaran split.");
+                if (splitPlan!.TaxRate is null && !splitPlan.Checks.Any(x => x.TransactionId.HasValue))
+                {
+                    var settings = await db.Settings.AsNoTracking().FirstAsync(cancellationToken);
+                    if (settings.ShowTax && settings.DefaultTax != 0)
+                        throw new TenantApiException(409, "RESTAURANT_SPLIT_TAX_PENDING", "Reset pembagian lama agar pajak dapat dihitung.");
+                }
                 checkLines = check.Lines.ToDictionary(x => x.ItemId);
             }
             restaurantItems = restaurant.Items.Where(x => x.KitchenStatus != RestaurantConstants.KitchenCancelled)
@@ -339,7 +346,7 @@ public sealed class TransactionService(
                 resolvedItems.Sum(
                     x => x.Subtotal));
 
-        var discAmt =
+        var discAmt = check?.DiscountAmount ??
             Money(
                 subtotal *
                 request.Disc /
@@ -348,7 +355,7 @@ public sealed class TransactionService(
         var afterDiscount =
             Money(subtotal - discAmt);
 
-        var taxAmt =
+        var taxAmt = check?.TaxAmount ??
             Money(
                 afterDiscount *
                 request.Tax /
@@ -611,7 +618,7 @@ public sealed class TransactionService(
                 EventType = "RESTAURANT_CHECK_PAID",
                 Metadata = JsonSerializer.Serialize(new { orderId = restaurant.Id, planId = splitPlan.Id,
                     checkId = check.Id, transactionId = entity.Id, transactionNo = entity.NoTrx,
-                    total = entity.Total, remaining = checks.Where(x => !x.TransactionId.HasValue).Sum(x => x.Subtotal) })
+                    total = entity.Total, remaining = checks.Where(x => !x.TransactionId.HasValue).Sum(x => x.Total ?? x.Subtotal) })
             });
         }
         else if (restaurant is not null)

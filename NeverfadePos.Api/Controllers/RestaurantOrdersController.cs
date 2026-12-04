@@ -83,6 +83,15 @@ public sealed class RestaurantOrdersController(
     [Authorize(Roles = "owner,admin,kasir")]
     public async Task<ActionResult<RestaurantOrderDto>> CreateSplit(Guid orderId,
         RestaurantSplitRequest request, CancellationToken cancellationToken) =>
+        request.DiscountRate != 0
+            ? BadRequest(new { code = "RESTAURANT_SPLIT_DISCOUNT_FORBIDDEN", message = "Gunakan pembagian dengan otorisasi diskon." })
+            : Ok(await restaurantService.CreateSplitAsync(orderId, request, cancellationToken));
+
+    [HttpPost("{orderId:guid}/split/discounted")]
+    [Authorize(Roles = "owner,admin")]
+    [RequireRecentSharedDeviceReauth]
+    public async Task<ActionResult<RestaurantOrderDto>> CreateDiscountedSplit(Guid orderId,
+        RestaurantSplitRequest request, CancellationToken cancellationToken) =>
         Ok(await restaurantService.CreateSplitAsync(orderId, request, cancellationToken));
 
     [HttpPost("{orderId:guid}/split/reset")]

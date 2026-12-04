@@ -485,13 +485,16 @@ public sealed class RestaurantService(
         var key = $"RESTAURANT_SPLIT_{request.RequestId:N}";
         if (await db.TenantAuditEvents.AnyAsync(x => x.EventType == key, cancellationToken))
             throw Conflict("RESTAURANT_SPLIT_REPLAY_CONFLICT", "Referensi pembagian sudah digunakan.");
-        var plan = RestaurantSplitRules.Create(order, request, actorId);
+        if (request.DiscountRate > 0 && currentUser.Role is not ("owner" or "admin"))
+            throw new TenantApiException(403, "RESTAURANT_SPLIT_DISCOUNT_FORBIDDEN", "Diskon split memerlukan owner/admin.");
+        var settings = await db.Settings.AsNoTracking().FirstAsync(cancellationToken);
+        var plan = RestaurantSplitRules.Create(order, request, actorId, settings.ShowTax ? settings.DefaultTax : 0m);
         order.SplitPlanJson = JsonSerializer.Serialize(plan);
         order.UpdatedAt = DateTime.UtcNow;
         order.Version++;
         db.TenantAuditEvents.Add(new TenantAuditEvent {
             TenantId = tenantId, ActorUserId = actorId, EventType = key,
-            Metadata = JsonSerializer.Serialize(new { orderId, planId = plan.Id, count = plan.Checks.Count, plan.Subtotal })
+            Metadata = JsonSerializer.Serialize(new { orderId, planId = plan.Id, count = plan.Checks.Count, plan.Subtotal, plan.DiscountRate, plan.TaxRate, plan.DiscountAmount, plan.TaxAmount, plan.Total })
         });
         await db.SaveChangesAsync(cancellationToken);
         if (tx is not null) await tx.CommitAsync(cancellationToken);
