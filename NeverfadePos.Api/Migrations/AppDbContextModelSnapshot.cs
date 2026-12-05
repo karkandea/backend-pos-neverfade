@@ -779,6 +779,8 @@ namespace NeverfadePos.Api.Migrations
 
                     b.Property<string>("LaundryCalendarJson").HasColumnType("text");
 
+                    b.Property<string>("SalonConfigurationJson").HasColumnType("text");
+
                     b.HasKey("Id");
 
                     b.HasIndex("TenantId");
