@@ -39,6 +39,39 @@ public sealed class LaundryDepositRulesTests
     }
 
     [Fact]
+    public void DepositLiabilityFollowsReceiptAndRefundDates()
+    {
+        var received=new DateTime(2026,12,1,3,0,0,DateTimeKind.Utc);
+        var refundDate=received.AddDays(3);
+        var deposit=new LaundryDeposit(Guid.NewGuid(),Guid.NewGuid(),Guid.NewGuid(),40000m,
+            received,received,Guid.NewGuid());
+        Assert.Equal(0m,LaundryDepositRules.LiabilityAt(deposit,received));
+        Assert.Equal(40000m,LaundryDepositRules.LiabilityAt(deposit,received.AddHours(1)));
+        var refund=new LaundryDepositRefund(Guid.NewGuid(),Guid.NewGuid(),Guid.NewGuid(),40000m,
+            "Fixture refund",refundDate);
+        deposit=deposit with {Refund=refund};
+        Assert.Equal(40000m,LaundryDepositRules.LiabilityAt(deposit,refundDate.AddHours(1)));
+        deposit=deposit with {Refund=refund with {ConfirmedAt=refundDate,CashMovementId=Guid.NewGuid()}};
+        Assert.Equal(40000m,LaundryDepositRules.LiabilityAt(deposit,refundDate));
+        Assert.Equal(0m,LaundryDepositRules.LiabilityAt(deposit,refundDate.AddHours(1)));
+        var order=new LaundryWorkOrder {Status=LaundryConstants.StatusCancelled,DepositJson=JsonSerializer.Serialize(deposit)};
+        Assert.Equal(0m,LaundryDepositRules.Outstanding(order));
+    }
+
+    [Fact]
+    public void SettledDepositLiabilityEndsOnlyAtConfirmedSettlement()
+    {
+        var received=new DateTime(2026,12,1,3,0,0,DateTimeKind.Utc);
+        var settled=received.AddDays(1);
+        var dp=new LaundryDeposit(Guid.NewGuid(),Guid.NewGuid(),Guid.NewGuid(),40000m,received,received,Guid.NewGuid(),
+            new LaundrySettlementAttempt(Guid.NewGuid(),Guid.NewGuid(),Guid.NewGuid(),60000m,settled));
+        Assert.Equal(40000m,LaundryDepositRules.LiabilityAt(dp,settled.AddHours(1)));
+        dp=dp with {Settlement=dp.Settlement! with {ConfirmedAt=settled,TransactionId=Guid.NewGuid()}};
+        Assert.Equal(40000m,LaundryDepositRules.LiabilityAt(dp,settled));
+        Assert.Equal(0m,LaundryDepositRules.LiabilityAt(dp,settled.AddHours(1)));
+    }
+
+    [Fact]
     public void SettlementRecognizesFullSaleButReceivesOnlyOutstandingCash()
     {
         var amounts=LaundryDepositRules.SettlementAmounts(100000m,40000m,70000m);

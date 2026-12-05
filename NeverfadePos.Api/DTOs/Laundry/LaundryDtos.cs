@@ -109,7 +109,7 @@ public sealed record LaundryQualityRequest(Guid RequestId, int ExpectedRevision,
 public sealed record LaundryQualityCheck(int Revision, string Result, string Reason, DateTime CheckedAt, string CheckedBy);
 
 public sealed record LaundryDeposit(Guid RequestId, Guid ActorId, Guid ShiftId, decimal Amount,
-    DateTime PreparedAt, DateTime? ConfirmedAt = null, Guid? CashMovementId = null, LaundrySettlementAttempt? Settlement = null);
+    DateTime PreparedAt, DateTime? ConfirmedAt = null, Guid? CashMovementId = null, LaundrySettlementAttempt? Settlement = null, LaundryDepositRefund? Refund = null);
 public sealed record PrepareLaundryDeposit(Guid RequestId, decimal Amount);
 public sealed record ResolveLaundryDeposit(Guid RequestId, bool CashReceived, string? Reason);
 
@@ -121,3 +121,8 @@ public sealed record LaundryPickupRequest(Guid RequestId, string CollectorName, 
     string ProofReference, List<string> BagCodes, bool PhysicallyVerified);
 public sealed record LaundryPickupReceipt(Guid RequestId, Guid ActorId, string ActorName, string CollectorName,
     string Relationship, string ProofType, List<string> BagCodes, Guid TransactionId, DateTime At);
+
+public sealed record LaundryDepositRefund(Guid RequestId, Guid ActorId, Guid ShiftId, decimal Amount,
+    string Reason, DateTime PreparedAt, DateTime? ConfirmedAt = null, Guid? CashMovementId = null);
+public sealed record PrepareLaundryRefund(Guid RequestId, decimal Amount, string Reason);
+public sealed record ResolveLaundryRefund(Guid RequestId, bool CashReturned, string? Reason);

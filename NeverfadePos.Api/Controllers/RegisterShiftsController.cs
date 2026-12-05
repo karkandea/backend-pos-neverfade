@@ -118,8 +118,9 @@ public sealed class RegisterShiftsController(AppDbContext db, CurrentUser actor,
             return Ok(await Summary(shift, ct));
         }
         if (shift.ClosedAt is not null) throw Conflict("SHIFT_CLOSED", "Shift sudah ditutup.");
-        if (req.Kind != "cash_in" && await RestaurantRefundAttempts.HasPending(db, shift.Id, ct))
-            throw Conflict("SHIFT_REFUND_PENDING", "Selesaikan refund restoran sebelum pengeluaran kas lain.");
+        if (req.Kind != "cash_in" && (await RestaurantRefundAttempts.HasPending(db, shift.Id, ct) ||
+            await LaundryDepositRules.HasPendingRefund(db, shift.Id, ct)))
+            throw Conflict("SHIFT_REFUND_PENDING", "Selesaikan refund pending sebelum pengeluaran kas lain.");
         if (req.Kind == "refund")
         {
             var refund = await db.RetailReturns.AsNoTracking().Include(x => x.Transaction)
@@ -180,7 +181,8 @@ public sealed class RegisterShiftsController(AppDbContext db, CurrentUser actor,
         var depositPlans = await db.LaundryWorkOrders.AsNoTracking().Where(x=>x.OutletId==OutletId && x.DepositJson!=null)
             .Select(x=>x.DepositJson).ToListAsync(ct);
         if(depositPlans.Any(json=>LaundryDepositRules.Read(json) is { } d &&
-            (d.ConfirmedAt is null && d.ShiftId==shift.Id || d.Settlement is {ConfirmedAt:null} a && a.ShiftId==shift.Id)))
+            (d.ConfirmedAt is null && d.ShiftId==shift.Id || d.Settlement is {ConfirmedAt:null} a && a.ShiftId==shift.Id ||
+                d.Refund is {ConfirmedAt:null} r && r.ShiftId==shift.Id)))
             throw Conflict("SHIFT_CASH_ATTEMPT_PENDING","Selesaikan DP laundry yang belum pasti sebelum menutup shift.");
         var splitPlans = await db.RestaurantOrders.AsNoTracking().Where(x =>
             x.OutletId == OutletId && x.Status == RestaurantConstants.OrderOpen && x.SplitPlanJson != null)

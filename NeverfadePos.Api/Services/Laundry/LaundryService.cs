@@ -355,6 +355,9 @@ public sealed class LaundryService(
                 "Status pesanan laundry tidak valid.");
         }
 
+        if (LaundryDepositRules.Read(order.DepositJson)?.Refund is {ConfirmedAt:null} && next != order.Status)
+            throw Conflict("LAUNDRY_REFUND_PENDING","Selesaikan refund DP sebelum mengubah status.");
+
         if (request.Pickup is not null && (next != LaundryConstants.StatusCompleted || request.Quality is not null))
             throw BadRequest("LAUNDRY_PICKUP_INVALID","Verifikasi hanya untuk serah terima.");
         if (next == LaundryConstants.StatusCompleted && request.Pickup is { } pickup)

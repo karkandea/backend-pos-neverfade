@@ -9,6 +9,7 @@ using NeverfadePos.Api.Data;
 using NeverfadePos.Api.Entities;
 using NeverfadePos.Api.Services.Outlet;
 using NeverfadePos.Api.Services.Restaurant;
+using NeverfadePos.Api.Services.Laundry;
 using NeverfadePos.Api.Services.Sales;
 
 namespace NeverfadePos.Api.Controllers;
@@ -71,7 +72,7 @@ public sealed class RestaurantRefundsController(AppDbContext db, CurrentUser act
         var attempt = await RestaurantRefundAttempts.Latest(db, transactionId, ct);
         var canRefund = existing is null && attempt?.State != "pending" && Eligible(sale) && await IsClosedOrder(sale.Id, ct) &&
             !await db.RetailReturns.AnyAsync(x => x.TransactionId == sale.Id, ct) &&
-            shift is not null && !await RestaurantRefundAttempts.HasPending(db, shift.Id, ct) && await ExpectedCash(shift, ct) >= sale.Total;
+            shift is not null && !await RestaurantRefundAttempts.HasPending(db, shift.Id, ct) && !await LaundryDepositRules.HasPendingRefund(db,shift.Id,ct) && await ExpectedCash(shift, ct) >= sale.Total;
         return Ok(new { sale.Id, amount = sale.Total, canRefund, shiftId = shift?.Id,
             refund = existing is null ? null : Receipt(existing),
             attempt = attempt?.State == "pending" ? attempt : null });
@@ -100,7 +101,7 @@ public sealed class RestaurantRefundsController(AppDbContext db, CurrentUser act
             !Eligible(sale) || request.Amount != sale.Total || !await IsClosedOrder(sale.Id, ct))
             throw new TenantApiException(409, "RESTAURANT_REFUND_UNAVAILABLE", "Refund tidak tersedia atau referensi sudah digunakan.");
         var shift = await CurrentShift(ct);
-        if (shift is null || await RestaurantRefundAttempts.HasPending(db, shift.Id, ct) || await ExpectedCash(shift, ct) < sale.Total)
+        if (shift is null || await RestaurantRefundAttempts.HasPending(db, shift.Id, ct) || await LaundryDepositRules.HasPendingRefund(db,shift.Id,ct) || await ExpectedCash(shift, ct) < sale.Total)
             throw new TenantApiException(409, "RESTAURANT_REFUND_CASH_REQUIRED", "Shift aktif, kas mencukupi, dan tanpa refund pending diperlukan.");
         var attempt = new RestaurantRefundAttempt(sale.Id, request.RequestId, ActorId, shift.Id, sale.Total, reason, "pending");
         RestaurantRefundAttempts.Append(db, TenantId, ActorId, attempt);

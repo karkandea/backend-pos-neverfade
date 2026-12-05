@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Http;
 using NeverfadePos.Api.Data;
 using NeverfadePos.Api.DTOs.Laporan;
 using NeverfadePos.Api.Entities;
+using NeverfadePos.Api.Services.Laundry;
 
 namespace NeverfadePos.Api.Services.Laporan;
 
@@ -112,6 +113,15 @@ public sealed class LaporanService(
         var laundryDepositsApplied=await laundrySales.SumAsync(x=>(decimal?)x.PriorDepositAmount,cancellationToken)??0m;
         var laundrySettlementCash=await laundrySales.SumAsync(x=>(decimal?)(x.Total-x.PriorDepositAmount),cancellationToken)??0m;
 
+        var depositOrders=db.LaundryWorkOrders.AsNoTracking().Where(x=>x.DepositJson!=null && x.CreatedAt<endUtc);
+        if(visibleOutletIds is not null)depositOrders=depositOrders.Where(x=>visibleOutletIds.Contains(x.OutletId));
+        var deposits=(await depositOrders.Select(x=>x.DepositJson).ToListAsync(cancellationToken))
+            .Select(LaundryDepositRules.Read).Where(x=>x is not null).Select(x=>x!).ToList();
+        var balanceEnd=endUtc<DateTime.UtcNow?endUtc:DateTime.UtcNow;
+        var liabilities=deposits.Select(x=>LaundryDepositRules.LiabilityAt(x,balanceEnd)).Where(x=>x>0).ToList();
+        var depositsReceived=deposits.Where(x=>x.ConfirmedAt is DateTime at && at>=startUtc && at<endUtc).Sum(x=>x.Amount);
+        var depositsRefunded=deposits.Where(x=>x.Refund?.ConfirmedAt is DateTime at && at>=startUtc && at<endUtc).Sum(x=>x.Refund!.Amount);
+
         // Refund is recognized on payout date, not the historical sale date.
         var refundQuery = db.RetailReturns.AsNoTracking().Where(x =>
             x.Type == RetailReturnTypes.Return && x.ReturnNumber.StartsWith("FBR-") &&
@@ -171,6 +181,11 @@ public sealed class LaporanService(
             EstimatedGrossProfit = estimatedGrossProfit,
             Omzet = omzet,
             LaundryDepositsApplied = laundryDepositsApplied,
+            LaundryDepositsReceived = depositsReceived,
+            LaundryDepositsRefunded = depositsRefunded,
+            LaundryDepositLiability = liabilities.Sum(),
+            LaundryDepositOutstandingCount = liabilities.Count,
+            LaundryDepositBalanceAsOf = balanceEnd,
             LaundrySettlementCash = laundrySettlementCash,
             RestaurantRefunds = restaurantRefunds,
             SalesAfterRestaurantRefunds = omzet - restaurantRefunds,

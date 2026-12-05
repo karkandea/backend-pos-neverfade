@@ -1,4 +1,6 @@
 using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using NeverfadePos.Api.Data;
 using NeverfadePos.Api.Common;
 using NeverfadePos.Api.DTOs.Laundry;
 using NeverfadePos.Api.Entities;
@@ -24,8 +26,22 @@ internal static class LaundryDepositRules
             throw new TenantApiException(422,"LAUNDRY_SETTLEMENT_AMOUNT_INVALID","Nominal tunai tidak mencukupi atau tidak valid.");
         return (due,deposit+cash,cash-due);
     }
+    public static decimal LiabilityAt(LaundryDeposit? deposit, DateTime exclusiveEnd) =>
+        deposit?.ConfirmedAt is DateTime received && received < exclusiveEnd &&
+        !(deposit.Settlement?.ConfirmedAt is DateTime settled && settled < exclusiveEnd) &&
+        !(deposit.Refund?.ConfirmedAt is DateTime refunded && refunded < exclusiveEnd)
+            ? deposit.Amount : 0m;
+
+    public static async Task<bool> HasPendingRefund(AppDbContext db, Guid shiftId, CancellationToken ct)
+    {
+        var reference=shiftId.ToString();
+        var rows=await db.LaundryWorkOrders.AsNoTracking().Where(x=>x.DepositJson!=null &&
+            x.DepositJson.Contains(reference)).Select(x=>x.DepositJson).ToListAsync(ct);
+        return rows.Any(json=>Read(json)?.Refund is {ConfirmedAt:null} refund && refund.ShiftId==shiftId);
+    }
+
     public static decimal Outstanding(LaundryWorkOrder order) =>
-        order.PaymentStatus == LaundryConstants.PaymentPaid ? 0m :
+        order.PaymentStatus == LaundryConstants.PaymentPaid || order.Status == LaundryConstants.StatusCancelled ? 0m :
         decimal.Round(order.Items.Sum(x=>x.Subtotal) - (Read(order.DepositJson) is { ConfirmedAt: not null } paid ? paid.Amount : 0m),
             2,MidpointRounding.AwayFromZero);
 }
