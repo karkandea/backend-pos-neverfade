@@ -355,6 +355,46 @@ public sealed class LaundryService(
                 "Status pesanan laundry tidak valid.");
         }
 
+        if (request.Pickup is not null && (next != LaundryConstants.StatusCompleted || request.Quality is not null))
+            throw BadRequest("LAUNDRY_PICKUP_INVALID","Verifikasi hanya untuk serah terima.");
+        if (next == LaundryConstants.StatusCompleted && request.Pickup is { } pickup)
+        {
+            var name=LaundryPickupRules.Name(pickup.CollectorName);
+            var relation=LaundryPickupRules.Relation(pickup.Relationship);
+            var codes=LaundryPickupRules.Codes(pickup,order);
+            if(pickup.RequestId==Guid.Empty || !pickup.PhysicallyVerified)
+                throw BadRequest("LAUNDRY_PICKUP_INVALID","Konfirmasi pemeriksaan fisik wajib.");
+            var proof=pickup.ProofReference?.Trim().ToUpperInvariant()??"";
+            var sale=await db.Transactions.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==order.TransactionId &&
+                x.OutletId==order.OutletId && x.Status==TransactionStatuses.Paid && x.FinalizedAt!=null,cancellationToken);
+            var proofType=proof.Length>0 && proof==order.OrderNumber.ToUpperInvariant()?"order_number":
+                proof.Length>0 && sale is not null && proof==sale.NoTrx.ToUpperInvariant()?"payment_receipt":null;
+            if(proofType is null)
+                throw BadRequest("LAUNDRY_PICKUP_PROOF_INVALID","Nomor bukti pesanan atau struk tidak cocok.");
+            var key=$"LAUNDRY_PICKUP_{pickup.RequestId:N}";
+            var hash=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(
+                JsonSerializer.Serialize(new {orderId=order.Id,order.OutletId,userId,name,relation,proofType,codes}))));
+            var prior=await db.TenantAuditEvents.AsNoTracking().SingleOrDefaultAsync(x=>x.EventType==key,cancellationToken);
+            if(prior is not null)
+            {
+                if(prior.Metadata!=hash || LaundryPickupRules.Read(order.PickupJson)?.RequestId!=pickup.RequestId)
+                    throw Conflict("LAUNDRY_PICKUP_REPLAY_CONFLICT","Referensi serah terima telah digunakan.");
+                return await GetByIdAsync(order.Id,cancellationToken);
+            }
+            LaundryPickupRules.Validate(order,pickup);
+            if(sale is null || sale.CustomerId!=order.CustomerId ||
+                Money(sale.Total)!=Money(order.Items.Sum(x=>x.Subtotal)) ||
+                await db.RetailReturns.AnyAsync(x=>x.TransactionId==sale.Id,cancellationToken))
+                throw Conflict("LAUNDRY_PICKUP_PAYMENT_MISMATCH","Pembayaran atau refund perlu direkonsiliasi.");
+            order.PickupJson=JsonSerializer.Serialize(new LaundryPickupReceipt(pickup.RequestId,userId,
+                currentUser.Nama??currentUser.Username??"Pengguna",name,relation,proofType,codes,sale.Id,DateTime.UtcNow));
+            db.TenantAuditEvents.Add(new TenantAuditEvent {TenantId=tenantId,ActorUserId=userId,
+                EventType=key,Metadata=hash});
+        }
+        else if(next==LaundryConstants.StatusCompleted && order.Status!=LaundryConstants.StatusCompleted &&
+            LaundryPickupRules.Required(order))
+            throw Conflict("LAUNDRY_PICKUP_REQUIRED","Verifikasi pengambil dan seluruh tas wajib sebelum selesai.");
+
         if (request.Quality is { } qc)
         {
             var key = $"LAUNDRY_QC_{qc.RequestId:N}";
@@ -536,6 +576,8 @@ public sealed class LaundryService(
                 "Pesanan hanya dapat ditautkan ke transaksi yang sudah dibayar.");
         }
 
+        if (await db.RetailReturns.AnyAsync(x=>x.TransactionId==transaction.Id,cancellationToken))
+            throw Conflict("LAUNDRY_TRANSACTION_REFUNDED","Transaksi dengan refund tidak dapat ditautkan ke pesanan.");
         if (transaction.Items.Any(x => x.PriceSource == "laundry" || x.PriceSource == "restaurant"))
             throw Conflict("LAUNDRY_TRANSACTION_ALREADY_LINKED","Struk terikat ke pesanan asal.");
 
@@ -741,6 +783,8 @@ public sealed class LaundryService(
             Bags = LaundryBags.Read(order.BagsJson),
             RequiresQualityCheck = LaundryQuality.Required(order),
             Deposit = LaundryDepositRules.Read(order.DepositJson),
+            Pickup = LaundryPickupRules.Read(order.PickupJson),
+            RequiresPickupVerification = LaundryPickupRules.Required(order),
             OutstandingBalance = LaundryDepositRules.Outstanding(order),
             QualityCheck = LaundryQuality.Read(order.QualityCheckJson),
             ServicePlan = order.ServicePlanJson is null ? null : JsonSerializer.Deserialize<LaundryPlanSnapshot>(order.ServicePlanJson),

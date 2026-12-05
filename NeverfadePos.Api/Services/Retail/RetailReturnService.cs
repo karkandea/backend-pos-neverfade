@@ -81,6 +81,8 @@ public sealed class RetailReturnService(
             .SingleOrDefaultAsync(x => x.Id == request.TransactionId && x.OutletId == outletId, cancellationToken)
             ?? throw new KeyNotFoundException("Transaksi asal tidak ditemukan.");
 
+        if (await db.LaundryWorkOrders.AnyAsync(x=>x.TransactionId==transaction.Id,cancellationToken))
+            throw new InvalidOperationException("Refund pesanan laundry memerlukan rekonsiliasi khusus.");
         if (transaction.Items.Any(x => x.PriceSource == "restaurant" || x.PriceSource == "laundry" ))
             throw new InvalidOperationException("Refund restoran/laundry membutuhkan rekonsiliasi tagihan khusus; retur retail tidak tersedia.");
         if (transaction.Status != TransactionStatuses.Paid)

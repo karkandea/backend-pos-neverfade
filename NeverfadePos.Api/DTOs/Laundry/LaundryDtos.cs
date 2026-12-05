@@ -8,6 +8,8 @@ public sealed class LaundryWorkOrderDto
     public List<LaundryBagDto> Bags { get; set; } = [];
     public bool RequiresQualityCheck { get; set; }
     public LaundryDeposit? Deposit { get; set; }
+    public LaundryPickupReceipt? Pickup { get; set; }
+    public bool RequiresPickupVerification { get; set; }
     public decimal OutstandingBalance { get; set; }
     public LaundryQualityCheck? QualityCheck { get; set; }
     public Guid Id { get; set; }
@@ -86,6 +88,7 @@ public sealed class CreateLaundryWorkOrderItemRequestDto
 public sealed class UpdateLaundryWorkOrderStatusRequestDto
 {
     public LaundryQualityRequest? Quality { get; set; }
+    public LaundryPickupRequest? Pickup { get; set; }
     [Required]
     [MaxLength(20)]
     public string Status { get; set; } = string.Empty;
@@ -113,3 +116,8 @@ public sealed record ResolveLaundryDeposit(Guid RequestId, bool CashReceived, st
 public sealed record LaundrySettlementAttempt(Guid RequestId, Guid ActorId, Guid ShiftId, decimal Cash,
     DateTime PreparedAt, Guid? TransactionId = null, DateTime? ConfirmedAt = null);
 public sealed record PrepareLaundrySettlement(Guid RequestId, decimal Cash);
+
+public sealed record LaundryPickupRequest(Guid RequestId, string CollectorName, string Relationship,
+    string ProofReference, List<string> BagCodes, bool PhysicallyVerified);
+public sealed record LaundryPickupReceipt(Guid RequestId, Guid ActorId, string ActorName, string CollectorName,
+    string Relationship, string ProofType, List<string> BagCodes, Guid TransactionId, DateTime At);

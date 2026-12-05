@@ -490,6 +490,8 @@ namespace NeverfadePos.Api.Migrations
 
                     b.Property<string>("DepositJson").HasColumnType("text");
 
+                    b.Property<string>("PickupJson").HasColumnType("text");
+
                     b.HasKey("Id");
 
                     b.HasIndex("CreatedByUserId");
