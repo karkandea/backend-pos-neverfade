@@ -492,6 +492,8 @@ namespace NeverfadePos.Api.Migrations
 
                     b.Property<string>("PickupJson").HasColumnType("text");
 
+                    b.Property<string>("FullPaymentJson").HasColumnType("text");
+
                     b.HasKey("Id");
 
                     b.HasIndex("CreatedByUserId");

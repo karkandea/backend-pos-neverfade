@@ -11,6 +11,32 @@ namespace NeverfadePos.Api.Tests;
 public sealed class LaundryDepositRulesTests
 {
     [Fact]
+    public void FullPaymentHasIndependentReleaseGate()
+    {
+        var tenant=Guid.NewGuid();
+        var config=new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?>{
+            ["LaundryFullPayments:EnabledTenantIds"]=tenant.ToString()
+        }).Build();
+        Assert.False(LaundryDepositRules.FullPaymentEnabled(config,tenant));
+        config["LaundryFullPayments:Ready"]="true";
+        Assert.True(LaundryDepositRules.FullPaymentEnabled(config,tenant));
+        Assert.False(LaundryDepositRules.FullPaymentEnabled(config,Guid.NewGuid()));
+        Assert.False(LaundryDepositRules.Enabled(config,tenant));
+    }
+
+    [Fact]
+    public void FullPaymentCashAndChangeMatchOrderWithoutDeposit()
+    {
+        var amounts=LaundryDepositRules.FullPaymentAmounts(45000m,50000m);
+        Assert.Equal(45000m,amounts.Due);
+        Assert.Equal(50000m,amounts.CombinedTender);
+        Assert.Equal(5000m,amounts.Change);
+        Assert.Throws<TenantApiException>(()=>LaundryDepositRules.FullPaymentAmounts(45000m,44999m));
+        Assert.Throws<TenantApiException>(()=>LaundryDepositRules.FullPaymentAmounts(0m,50000m));
+        Assert.Throws<TenantApiException>(()=>LaundryDepositRules.FullPaymentAmounts(45000m,50000.001m));
+    }
+
+    [Fact]
     public void DepositRequiresBothReleaseGateAndTenantAllowlist()
     {
         var tenant = Guid.NewGuid();

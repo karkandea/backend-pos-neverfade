@@ -42,6 +42,9 @@ internal static class LaundryPickupRules
             throw new TenantApiException(409,"LAUNDRY_PICKUP_NOT_READY","Pesanan harus siap dan lunas.");
         if(LaundryQuality.Required(order) && LaundryQuality.Read(order.QualityCheckJson)?.Result!="passed")
             throw new TenantApiException(409,"LAUNDRY_QC_REQUIRED","QC harus lolos sebelum serah terima.");
+        var full=LaundryDepositRules.ReadFullPayment(order.FullPaymentJson);
+        if(full is not null && (full.ConfirmedAt is null || full.TransactionId!=order.TransactionId))
+            throw new TenantApiException(409,"LAUNDRY_PICKUP_NOT_PAID","Pembayaran penuh belum direkonsiliasi.");
         var dp=LaundryDepositRules.Read(order.DepositJson);
         if(dp is not null && (dp.ConfirmedAt is null || dp.Settlement?.ConfirmedAt is null ||
             dp.Settlement.TransactionId!=order.TransactionId))

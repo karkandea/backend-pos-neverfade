@@ -184,6 +184,10 @@ public sealed class RegisterShiftsController(AppDbContext db, CurrentUser actor,
             (d.ConfirmedAt is null && d.ShiftId==shift.Id || d.Settlement is {ConfirmedAt:null} a && a.ShiftId==shift.Id ||
                 d.Refund is {ConfirmedAt:null} r && r.ShiftId==shift.Id)))
             throw Conflict("SHIFT_CASH_ATTEMPT_PENDING","Selesaikan DP laundry yang belum pasti sebelum menutup shift.");
+        var fullPlans=await db.LaundryWorkOrders.AsNoTracking().Where(x=>x.OutletId==OutletId && x.FullPaymentJson!=null)
+            .Select(x=>x.FullPaymentJson).ToListAsync(ct);
+        if(fullPlans.Any(json=>LaundryDepositRules.ReadFullPayment(json) is {ConfirmedAt:null} f && f.ShiftId==shift.Id))
+            throw Conflict("SHIFT_CASH_ATTEMPT_PENDING","Selesaikan pembayaran laundry pending sebelum menutup shift.");
         var splitPlans = await db.RestaurantOrders.AsNoTracking().Where(x =>
             x.OutletId == OutletId && x.Status == RestaurantConstants.OrderOpen && x.SplitPlanJson != null)
             .Select(x => x.SplitPlanJson).ToListAsync(ct);

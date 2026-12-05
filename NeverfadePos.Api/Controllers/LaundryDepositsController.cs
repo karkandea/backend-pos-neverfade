@@ -36,7 +36,9 @@ public sealed class LaundryDepositsController(AppDbContext db, CurrentUser actor
         TenantId=TenantId,ActorUserId=ActorId,EventType=type,Metadata=JsonSerializer.Serialize(data) });
     private object View(LaundryWorkOrder order)=>new { enabled=LaundryDepositRules.Enabled(configuration,TenantId),
         deposit=LaundryDepositRules.Read(order.DepositJson), outstandingBalance=LaundryDepositRules.Outstanding(order),
-        transactionId=order.TransactionId, paymentStatus=order.PaymentStatus };
+        transactionId=order.TransactionId, paymentStatus=order.PaymentStatus,
+        fullPaymentEnabled=LaundryDepositRules.FullPaymentEnabled(configuration,TenantId),
+        fullPayment=LaundryDepositRules.ReadFullPayment(order.FullPaymentJson) };
 
     [HttpGet]
     public async Task<IActionResult> Get(Guid id,CancellationToken ct)=>Ok(View(await Load(id,ct)));
@@ -47,6 +49,8 @@ public sealed class LaundryDepositsController(AppDbContext db, CurrentUser actor
         await using var tx=db.Database.IsRelational()?await db.Database.BeginTransactionAsync(ct):null;
         await TenantStockLock.AcquireAsync(db,TenantId,ct);
         var order=await Load(id,ct);
+        if(order.FullPaymentJson is not null)
+            throw Conflict("LAUNDRY_FULL_PAYMENT_PENDING","Pembayaran penuh sudah disiapkan atau tercatat.");
         var previous=LaundryDepositRules.Read(order.DepositJson);
         if(previous is not null)
         {
@@ -212,11 +216,24 @@ public sealed class LaundryDepositsController(AppDbContext db, CurrentUser actor
         if(due!=LaundryDepositRules.Outstanding(order) ||
             await db.CashMovements.AnyAsync(x=>x.RequestId==attempt.RequestId,ct))
             throw Conflict("LAUNDRY_SETTLEMENT_INCONSISTENT","Nominal atau referensi pelunasan tidak valid.");
+        var sale=await StagePaidSale(order,attempt,dp.Amount,total,amounts,ct);
+        var now=sale.FinalizedAt!.Value;
+        order.DepositJson=JsonSerializer.Serialize(dp with {Settlement=attempt with {TransactionId=sale.Id,ConfirmedAt=now}});
+        Audit("LAUNDRY_SETTLEMENT_CONFIRMED",new {orderId=id,transactionId=sale.Id,dp=dp.Amount,total,due,attempt.RequestId});
+        await db.SaveChangesAsync(ct);
+        if(tx is not null)await tx.CommitAsync(ct);
+        return Ok(View(order));
+    }
+
+    private async Task<Transaction> StagePaidSale(LaundryWorkOrder order,LaundrySettlementAttempt attempt,
+        decimal priorDeposit,decimal total,(decimal Due,decimal CombinedTender,decimal Change) amounts,CancellationToken ct)
+    {
+        var due=amounts.Due;
         var customer=await db.Customers.SingleAsync(x=>x.Id==order.CustomerId,ct);
         var now=DateTime.UtcNow;
         var sale=new Transaction {TenantId=TenantId,OutletId=OutletId,NoTrx=$"LDR-{order.Id:N}",Tanggal=now,
             Kasir=actor.Nama??"",KasirId=ActorId,CustomerId=customer.Id,CustomerNama=customer.Nama,
-            Subtotal=total,Total=total,PriorDepositAmount=dp.Amount,Dibayar=amounts.CombinedTender,
+            Subtotal=total,Total=total,PriorDepositAmount=priorDeposit,Dibayar=amounts.CombinedTender,
             Kembalian=amounts.Change,MetodePembayaran="tunai",Status=TransactionStatuses.Paid,FinalizedAt=now};
         foreach(var item in order.Items)
             sale.Items.Add(new TransactionItem {TenantId=TenantId,ProductId=item.ProductId,Nama=item.Nama,
@@ -228,13 +245,9 @@ public sealed class LaundryDepositsController(AppDbContext db, CurrentUser actor
         db.Transactions.Add(sale);
         db.CashMovements.Add(new CashMovement {TenantId=TenantId,RegisterShiftId=attempt.ShiftId,
             RequestId=attempt.RequestId,ActorUserId=ActorId,Kind="sale",Amount=due,TransactionId=sale.Id,
-            Reason=$"Pelunasan laundry {order.OrderNumber}"});
+            Reason=priorDeposit>0?$"Pelunasan laundry {order.OrderNumber}":$"Pembayaran laundry {order.OrderNumber}"});
         order.TransactionId=sale.Id;order.PaymentStatus=LaundryConstants.PaymentPaid;order.PaidAt=now;order.UpdatedAt=now;
-        order.DepositJson=JsonSerializer.Serialize(dp with {Settlement=attempt with {TransactionId=sale.Id,ConfirmedAt=now}});
-        Audit("LAUNDRY_SETTLEMENT_CONFIRMED",new {orderId=id,transactionId=sale.Id,dp=dp.Amount,total,due,attempt.RequestId});
-        await db.SaveChangesAsync(ct);
-        if(tx is not null)await tx.CommitAsync(ct);
-        return Ok(View(order));
+        return sale;
     }
 
     [HttpPost("settlement/abandon")]
@@ -359,6 +372,100 @@ public sealed class LaundryDepositsController(AppDbContext db, CurrentUser actor
             throw Conflict("LAUNDRY_REFUND_STALE","Status refund berubah.");
         order.DepositJson=JsonSerializer.Serialize(dp with {Refund=null});order.UpdatedAt=DateTime.UtcNow;
         Audit("LAUNDRY_DP_REFUND_ABANDONED",new {orderId=id,refund,reason});
+        await db.SaveChangesAsync(ct);
+        if(tx is not null)await tx.CommitAsync(ct);
+        return Ok(View(order));
+    }
+
+    private static bool CanFullPay(LaundryWorkOrder order) =>
+        order.ServicePlanJson is not null && order.DepositJson is null &&
+        order.TransactionId is null && order.PaymentStatus==LaundryConstants.PaymentUnpaid &&
+        order.Status is (LaundryConstants.StatusReceived or LaundryConstants.StatusInProgress or LaundryConstants.StatusReady) &&
+        (order.Status!=LaundryConstants.StatusReady || !LaundryQuality.Required(order) ||
+            LaundryQuality.Read(order.QualityCheckJson)?.Result=="passed");
+
+    [HttpPost("full/prepare")]
+    public async Task<IActionResult> PrepareFull(Guid id,PrepareLaundrySettlement request,CancellationToken ct)
+    {
+        await using var tx=db.Database.IsRelational()?await db.Database.BeginTransactionAsync(ct):null;
+        await TenantStockLock.AcquireAsync(db,TenantId,ct);
+        var order=await Load(id,ct);
+        var previous=LaundryDepositRules.ReadFullPayment(order.FullPaymentJson);
+        if(previous is not null)
+        {
+            if(previous.RequestId==request.RequestId && previous.ActorId==ActorId && previous.Cash==request.Cash)
+                return Ok(View(order));
+            throw Conflict("LAUNDRY_FULL_PAYMENT_PENDING","Pembayaran penuh sudah disiapkan. Periksa status.");
+        }
+        if(!LaundryDepositRules.FullPaymentEnabled(configuration,TenantId))
+            throw new TenantApiException(403,"LAUNDRY_FULL_PAYMENT_DISABLED","Pembayaran penuh khusus belum diaktifkan.");
+        if(!CanFullPay(order))
+            throw Conflict("LAUNDRY_FULL_PAYMENT_UNAVAILABLE","Pesanan tidak dapat dibayar penuh.");
+        var settings=await db.Settings.AsNoTracking().FirstAsync(ct);
+        if(settings.ShowTax && settings.DefaultTax!=0)
+            throw Conflict("LAUNDRY_FULL_PAYMENT_TAX_UNSUPPORTED","Pembayaran penuh sementara tanpa pajak.");
+        var amounts=LaundryDepositRules.FullPaymentAmounts(order.Items.Sum(x=>x.Subtotal),request.Cash);
+        await ValidateServiceItems(order,ct);
+        var key=$"LAUNDRY_FULL_{request.RequestId:N}";
+        if(request.RequestId==Guid.Empty || await db.TenantAuditEvents.AnyAsync(x=>x.EventType==key,ct) ||
+            await db.CashMovements.AnyAsync(x=>x.RequestId==request.RequestId,ct))
+            throw Conflict("LAUNDRY_FULL_REFERENCE_USED","Referensi pembayaran sudah digunakan.");
+        var shift=await Shift(ct)??throw Conflict("LAUNDRY_FULL_SHIFT_REQUIRED","Buka shift sebelum menerima pembayaran.");
+        var attempt=new LaundrySettlementAttempt(request.RequestId,ActorId,shift.Id,request.Cash,DateTime.UtcNow);
+        order.FullPaymentJson=JsonSerializer.Serialize(attempt);order.UpdatedAt=DateTime.UtcNow;
+        Audit(key,new {orderId=id,attempt,total=amounts.Due});
+        await db.SaveChangesAsync(ct);
+        if(tx is not null)await tx.CommitAsync(ct);
+        return Ok(View(order));
+    }
+
+    [HttpPost("full/confirm")]
+    public async Task<IActionResult> ConfirmFull(Guid id,ResolveLaundryDeposit request,CancellationToken ct)
+    {
+        await using var tx=db.Database.IsRelational()?await db.Database.BeginTransactionAsync(ct):null;
+        await TenantStockLock.AcquireAsync(db,TenantId,ct);
+        var order=await Load(id,ct);
+        var attempt=LaundryDepositRules.ReadFullPayment(order.FullPaymentJson);
+        if(attempt is null || attempt.RequestId!=request.RequestId || attempt.ActorId!=ActorId || !request.CashReceived)
+            throw Conflict("LAUNDRY_FULL_PAYMENT_STALE","Konfirmasi uang fisik untuk percobaan asal.");
+        if(attempt.ConfirmedAt.HasValue)
+        {
+            if(order.TransactionId!=attempt.TransactionId || order.PaymentStatus!=LaundryConstants.PaymentPaid)
+                throw Conflict("LAUNDRY_FULL_PAYMENT_INCONSISTENT","Status pembayaran tidak konsisten.");
+            return Ok(View(order));
+        }
+        var shift=await Shift(ct);
+        if(shift?.Id!=attempt.ShiftId || !CanFullPay(order) ||
+            await db.CashMovements.AnyAsync(x=>x.RequestId==attempt.RequestId,ct))
+            throw Conflict("LAUNDRY_FULL_PAYMENT_STALE","Shift, pesanan atau referensi berubah.");
+        await ValidateServiceItems(order,ct);
+        var total=order.Items.Sum(x=>x.Subtotal);
+        var amounts=LaundryDepositRules.FullPaymentAmounts(total,attempt.Cash);
+        var sale=await StagePaidSale(order,attempt,0m,total,amounts,ct);
+        order.FullPaymentJson=JsonSerializer.Serialize(attempt with {TransactionId=sale.Id,ConfirmedAt=sale.FinalizedAt});
+        Audit("LAUNDRY_FULL_PAYMENT_CONFIRMED",new {orderId=id,transactionId=sale.Id,total,attempt.RequestId});
+        await db.SaveChangesAsync(ct);
+        if(tx is not null)await tx.CommitAsync(ct);
+        return Ok(View(order));
+    }
+
+    [HttpPost("full/abandon")]
+    [Authorize(Roles="owner,admin")]
+    [RequireRecentSharedDeviceReauth]
+    public async Task<IActionResult> AbandonFull(Guid id,ResolveLaundryDeposit request,CancellationToken ct)
+    {
+        var reason=request.Reason?.Trim()??"";
+        if(request.CashReceived || reason.Length<3 || reason.Length>200 || reason.Any(char.IsControl))
+            throw new TenantApiException(422,"LAUNDRY_FULL_PAYMENT_INVALID","Uang belum diterima atau sudah dikembalikan; isi alasan.");
+        await using var tx=db.Database.IsRelational()?await db.Database.BeginTransactionAsync(ct):null;
+        await TenantStockLock.AcquireAsync(db,TenantId,ct);
+        var order=await Load(id,ct);
+        var attempt=LaundryDepositRules.ReadFullPayment(order.FullPaymentJson);
+        if(attempt is null || attempt.RequestId!=request.RequestId || attempt.ConfirmedAt.HasValue ||
+            order.PaymentStatus!=LaundryConstants.PaymentUnpaid || order.TransactionId.HasValue)
+            throw Conflict("LAUNDRY_FULL_PAYMENT_STALE","Status pembayaran berubah.");
+        order.FullPaymentJson=null;order.UpdatedAt=DateTime.UtcNow;
+        Audit("LAUNDRY_FULL_PAYMENT_ABANDONED",new {orderId=id,attempt,reason});
         await db.SaveChangesAsync(ct);
         if(tx is not null)await tx.CommitAsync(ct);
         return Ok(View(order));

@@ -13,6 +13,22 @@ internal static class LaundryDepositRules
         config.GetValue<bool>("LaundryDeposits:SettlementReady") &&
         (config["LaundryDeposits:EnabledTenantIds"] ?? "").Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
             .Any(x => Guid.TryParse(x, out var id) && id == tenantId);
+    public static LaundrySettlementAttempt? ReadFullPayment(string? json) =>
+        json is null ? null : JsonSerializer.Deserialize<LaundrySettlementAttempt>(json);
+
+    public static bool FullPaymentEnabled(IConfiguration config, Guid tenantId) =>
+        config.GetValue<bool>("LaundryFullPayments:Ready") &&
+        (config["LaundryFullPayments:EnabledTenantIds"] ?? "").Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .Any(x => Guid.TryParse(x,out var id) && id==tenantId);
+
+    public static (decimal Due, decimal CombinedTender, decimal Change) FullPaymentAmounts(decimal total, decimal cash)
+    {
+        if(total<=0 || total>1000000000000m || decimal.Round(total,2)!=total ||
+            cash<total || cash>1000000000000m || decimal.Round(cash,2)!=cash)
+            throw new TenantApiException(422,"LAUNDRY_FULL_PAYMENT_AMOUNT_INVALID","Nominal pembayaran penuh tidak valid.");
+        return (total,cash,cash-total);
+    }
+
     public static void ValidateAmount(decimal amount, decimal total)
     {
         if (amount <= 0 || amount >= total || decimal.Round(amount,2) != amount || amount > 1000000000000m)

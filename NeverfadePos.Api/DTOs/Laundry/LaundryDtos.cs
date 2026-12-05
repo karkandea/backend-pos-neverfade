@@ -8,6 +8,8 @@ public sealed class LaundryWorkOrderDto
     public List<LaundryBagDto> Bags { get; set; } = [];
     public bool RequiresQualityCheck { get; set; }
     public LaundryDeposit? Deposit { get; set; }
+    public LaundrySettlementAttempt? FullPayment { get; set; }
+    public bool FullPaymentEnabled { get; set; }
     public LaundryPickupReceipt? Pickup { get; set; }
     public bool RequiresPickupVerification { get; set; }
     public decimal OutstandingBalance { get; set; }

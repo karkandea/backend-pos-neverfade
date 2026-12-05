@@ -48,15 +48,15 @@ public sealed class LaundryService(
             query = query.Where(x => x.Status == normalizedStatus);
         }
 
-        return await query
+        var orders = await query
             .OrderBy(x =>
                 x.Status == LaundryConstants.StatusInProgress || x.Status == LaundryConstants.StatusReceived ? 0 :
                 x.Status == LaundryConstants.StatusReady ? 1 :
                 x.Status == LaundryConstants.StatusCompleted ? 3 : 4)
             .ThenBy(x => x.PromisedAt)
             .ThenByDescending(x => x.CreatedAt)
-            .Select(x => Map(x))
             .ToListAsync(cancellationToken);
+        return orders.Select(Map).ToList();
     }
 
     public async Task<LaundryWorkOrderDto> GetByIdAsync(
@@ -445,6 +445,8 @@ public sealed class LaundryService(
                 "Pesanan hanya dapat diselesaikan setelah pembayaran berhasil.");
         }
 
+        if(next==LaundryConstants.StatusCancelled && order.FullPaymentJson is not null)
+            throw Conflict("LAUNDRY_FULL_PAYMENT_PENDING","Rekonsiliasi pembayaran penuh sebelum membatalkan pesanan.");
         if (next == LaundryConstants.StatusCancelled && order.DepositJson is not null)
             throw Conflict("LAUNDRY_DEPOSIT_EXISTS","Selesaikan atau rekonsiliasi DP sebelum membatalkan pesanan.");
 
@@ -523,6 +525,14 @@ public sealed class LaundryService(
             id,
             tracking: true,
             cancellationToken);
+
+        if(order.FullPaymentJson is not null || (order.ServicePlanJson is not null &&
+            LaundryDepositRules.FullPaymentEnabled(configuration,tenantId)))
+        {
+            if(order.PaymentStatus==LaundryConstants.PaymentPaid && order.TransactionId==request.TransactionId)
+                return await GetByIdAsync(order.Id,cancellationToken);
+            throw Conflict("LAUNDRY_FULL_PAYMENT_REQUIRED","Gunakan pembayaran penuh terikat pesanan.");
+        }
 
         if (order.DepositJson is not null)
             throw Conflict("LAUNDRY_DEPOSIT_SETTLEMENT_REQUIRED","Gunakan pelunasan khusus DP. Jangan bayar penuh melalui POS biasa.");
@@ -770,7 +780,7 @@ public sealed class LaundryService(
 
     private sealed record IntakeReceipt(Guid OrderId, Guid OutletId, Guid ActorId, string Hash);
 
-    private static LaundryWorkOrderDto Map(
+    private LaundryWorkOrderDto Map(
         LaundryWorkOrder order) =>
         new()
         {
@@ -786,6 +796,8 @@ public sealed class LaundryService(
             Bags = LaundryBags.Read(order.BagsJson),
             RequiresQualityCheck = LaundryQuality.Required(order),
             Deposit = LaundryDepositRules.Read(order.DepositJson),
+            FullPayment = LaundryDepositRules.ReadFullPayment(order.FullPaymentJson),
+            FullPaymentEnabled = order.ServicePlanJson is not null && LaundryDepositRules.FullPaymentEnabled(configuration,order.TenantId),
             Pickup = LaundryPickupRules.Read(order.PickupJson),
             RequiresPickupVerification = LaundryPickupRules.Required(order),
             OutstandingBalance = LaundryDepositRules.Outstanding(order),
