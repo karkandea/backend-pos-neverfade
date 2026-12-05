@@ -106,6 +106,10 @@ public sealed record LaundryQualityRequest(Guid RequestId, int ExpectedRevision,
 public sealed record LaundryQualityCheck(int Revision, string Result, string Reason, DateTime CheckedAt, string CheckedBy);
 
 public sealed record LaundryDeposit(Guid RequestId, Guid ActorId, Guid ShiftId, decimal Amount,
-    DateTime PreparedAt, DateTime? ConfirmedAt = null, Guid? CashMovementId = null);
+    DateTime PreparedAt, DateTime? ConfirmedAt = null, Guid? CashMovementId = null, LaundrySettlementAttempt? Settlement = null);
 public sealed record PrepareLaundryDeposit(Guid RequestId, decimal Amount);
 public sealed record ResolveLaundryDeposit(Guid RequestId, bool CashReceived, string? Reason);
+
+public sealed record LaundrySettlementAttempt(Guid RequestId, Guid ActorId, Guid ShiftId, decimal Cash,
+    DateTime PreparedAt, Guid? TransactionId = null, DateTime? ConfirmedAt = null);
+public sealed record PrepareLaundrySettlement(Guid RequestId, decimal Cash);

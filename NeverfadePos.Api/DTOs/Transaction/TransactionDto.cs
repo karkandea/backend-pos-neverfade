@@ -30,6 +30,7 @@ public sealed class TransactionDto
 
     public string MetodePembayaran { get; set; } = string.Empty;
 
+    public decimal PriorDepositAmount { get; set; }
     public decimal Dibayar { get; set; }
 
     public decimal Kembalian { get; set; }

@@ -3,6 +3,8 @@ namespace NeverfadePos.Api.DTOs.Laporan;
 public sealed class LaporanSummaryDto
 {
     public decimal Omzet { get; set; }
+    public decimal LaundryDepositsApplied { get; set; }
+    public decimal LaundrySettlementCash { get; set; }
     public decimal RestaurantRefunds { get; set; }
     public decimal SalesAfterRestaurantRefunds { get; set; }
 

@@ -35,6 +35,7 @@ public class TransactionConfiguration : IEntityTypeConfiguration<Transaction>
         builder.Property(x => x.DiscAmt).HasPrecision(18,2);
         builder.Property(x => x.TaxAmt).HasPrecision(18,2);
         builder.Property(x => x.Total).HasPrecision(18,2);
+        builder.Property(x => x.PriorDepositAmount).HasPrecision(18,2);
         builder.Property(x => x.Dibayar).HasPrecision(18,2);
         builder.Property(x => x.Kembalian).HasPrecision(18,2);
 

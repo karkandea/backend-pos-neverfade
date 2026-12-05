@@ -108,6 +108,10 @@ public sealed class LaporanService(
                     cancellationToken)
             ?? 0m;
 
+        var laundrySales = query.Where(x=>x.PriorDepositAmount>0);
+        var laundryDepositsApplied=await laundrySales.SumAsync(x=>(decimal?)x.PriorDepositAmount,cancellationToken)??0m;
+        var laundrySettlementCash=await laundrySales.SumAsync(x=>(decimal?)(x.Total-x.PriorDepositAmount),cancellationToken)??0m;
+
         // Refund is recognized on payout date, not the historical sale date.
         var refundQuery = db.RetailReturns.AsNoTracking().Where(x =>
             x.Type == RetailReturnTypes.Return && x.ReturnNumber.StartsWith("FBR-") &&
@@ -166,6 +170,8 @@ public sealed class LaporanService(
             CostIncomplete = costIncomplete,
             EstimatedGrossProfit = estimatedGrossProfit,
             Omzet = omzet,
+            LaundryDepositsApplied = laundryDepositsApplied,
+            LaundrySettlementCash = laundrySettlementCash,
             RestaurantRefunds = restaurantRefunds,
             SalesAfterRestaurantRefunds = omzet - restaurantRefunds,
 

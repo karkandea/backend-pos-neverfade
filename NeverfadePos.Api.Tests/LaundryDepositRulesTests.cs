@@ -38,6 +38,18 @@ public sealed class LaundryDepositRulesTests
         Assert.Equal(0m,LaundryDepositRules.Outstanding(order));
     }
 
+    [Fact]
+    public void SettlementRecognizesFullSaleButReceivesOnlyOutstandingCash()
+    {
+        var amounts=LaundryDepositRules.SettlementAmounts(100000m,40000m,70000m);
+        Assert.Equal(60000m,amounts.Due);
+        Assert.Equal(110000m,amounts.CombinedTender);
+        Assert.Equal(10000m,amounts.Change);
+        Assert.Equal(100000m,amounts.CombinedTender-amounts.Change);
+        Assert.Equal(100000m,40000m+amounts.Due);
+        Assert.Throws<TenantApiException>(()=>LaundryDepositRules.SettlementAmounts(100000m,40000m,59999m));
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(-1)]

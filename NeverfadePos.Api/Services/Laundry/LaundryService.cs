@@ -536,6 +536,9 @@ public sealed class LaundryService(
                 "Pesanan hanya dapat ditautkan ke transaksi yang sudah dibayar.");
         }
 
+        if (transaction.Items.Any(x => x.PriceSource == "laundry" || x.PriceSource == "restaurant"))
+            throw Conflict("LAUNDRY_TRANSACTION_ALREADY_LINKED","Struk terikat ke pesanan asal.");
+
         if (transaction.CustomerId != order.CustomerId)
         {
             throw Conflict(

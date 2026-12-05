@@ -839,7 +839,7 @@ public sealed class RestaurantService(
                 cancellationToken)
             ?? throw new KeyNotFoundException("Transaksi tidak ditemukan.");
 
-        if (transaction.Items.Any(x => x.PriceSource == "restaurant"))
+        if (transaction.Items.Any(x => x.PriceSource == "restaurant" || x.PriceSource == "laundry"))
             throw Conflict("RESTAURANT_TRANSACTION_ALREADY_LINKED", "Transaksi restoran sudah terikat ke pesanan asal.");
         if (transaction.Status != TransactionStatuses.Paid ||
             !transaction.FinalizedAt.HasValue)

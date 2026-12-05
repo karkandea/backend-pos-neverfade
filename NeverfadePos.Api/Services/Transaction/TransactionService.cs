@@ -753,6 +753,7 @@ public sealed class TransactionService(
             MetodePembayaran =
                 x.MetodePembayaran,
 
+            PriorDepositAmount = x.PriorDepositAmount,
             Dibayar = x.Dibayar,
             Kembalian = x.Kembalian,
             Status = x.Status,
@@ -811,6 +812,7 @@ public sealed class TransactionService(
             MetodePembayaran =
                 x.MetodePembayaran,
 
+            PriorDepositAmount = x.PriorDepositAmount,
             Dibayar = x.Dibayar,
             Kembalian = x.Kembalian,
             Status = x.Status,
