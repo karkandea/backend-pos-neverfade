@@ -56,6 +56,12 @@ public sealed class SalonConfigurationController(AppDbContext db,CurrentUser act
             throw new TenantApiException(409,"SALON_CONFIG_STALE","Konfigurasi berubah. Muat ulang.");
         var config=SalonConfigurationRules.Normalize(request.Configuration,
             previous.AvailableServices.Select(x=>x.Id).ToHashSet(),previous.AvailableStaff.Select(x=>x.Id).ToHashSet());
+        // Do not silently remove or reassign a physical chair with an existing future reservation.
+        var live=await db.SalonAppointments.AsNoTracking().Where(x=>x.OutletId==OutletId &&
+            x.Status=="booked" && x.BlockedUntilUtc>DateTime.UtcNow).ToListAsync(ct);
+        if(live.Any(x=>!config.Chairs.Any(c=>c.Id==x.ChairId && c.Active && c.Code==x.ChairCode) ||
+            !config.Services.Any(p=>p.ProductId==x.ProductId && p.StaffIds.Contains(x.StaffId))))
+            throw new TenantApiException(409,"SALON_CONFIG_BOOKING_CONFLICT","Ada booking aktif yang menggunakan jasa, stylist atau kursi tersebut.");
         row.SalonConfigurationJson=JsonSerializer.Serialize(config);
         db.TenantAuditEvents.Add(new TenantAuditEvent{TenantId=TenantId,ActorUserId=actor.UserId,
             EventType="SALON_CONFIGURATION_CHANGED",Metadata=JsonSerializer.Serialize(new {

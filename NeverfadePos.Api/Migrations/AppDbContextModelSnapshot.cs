@@ -1742,6 +1742,48 @@ namespace NeverfadePos.Api.Migrations
                         });
                 });
 
+            modelBuilder.Entity("NeverfadePos.Api.Entities.SalonAppointment", b =>
+                {
+                    b.Property<Guid>("Id").ValueGeneratedOnAdd().HasColumnType("uuid");
+                    b.Property<Guid>("TenantId").HasColumnType("uuid");
+                    b.Property<Guid>("OutletId").HasColumnType("uuid");
+                    b.Property<Guid>("ProductId").HasColumnType("uuid");
+                    b.Property<Guid>("StaffId").HasColumnType("uuid");
+                    b.Property<Guid>("ChairId").HasColumnType("uuid");
+                    b.Property<Guid>("CustomerId").HasColumnType("uuid");
+                    b.Property<Guid>("CreatedBy").HasColumnType("uuid");
+                    b.Property<Guid>("RequestId").HasColumnType("uuid");
+                    b.Property<DateTime>("CreatedAt").HasColumnType("timestamp with time zone");
+                    b.Property<DateTime>("StartUtc").HasColumnType("timestamp with time zone");
+                    b.Property<DateTime>("EndUtc").HasColumnType("timestamp with time zone");
+                    b.Property<DateTime>("BlockedUntilUtc").HasColumnType("timestamp with time zone");
+                    b.Property<DateTime?>("CancelledAt").HasColumnType("timestamp with time zone");
+                    b.Property<string>("RequestHash").IsRequired().HasMaxLength(64).HasColumnType("character varying(64)");
+                    b.Property<string>("ProductName").IsRequired().HasMaxLength(200).HasColumnType("character varying(200)");
+                    b.Property<string>("StaffName").IsRequired().HasMaxLength(200).HasColumnType("character varying(200)");
+                    b.Property<string>("ChairCode").IsRequired().HasMaxLength(30).HasColumnType("character varying(30)");
+                    b.Property<string>("CustomerName").IsRequired().HasMaxLength(200).HasColumnType("character varying(200)");
+                    b.Property<string>("Status").IsRequired().HasMaxLength(20).HasColumnType("character varying(20)");
+                    b.Property<string>("CancellationReason").HasMaxLength(200).HasColumnType("character varying(200)");
+                    b.Property<decimal>("Price").HasPrecision(18, 2).HasColumnType("numeric(18,2)");
+                    b.HasKey("Id");
+                    b.HasIndex("OutletId");
+                    b.HasIndex("ProductId");
+                    b.HasIndex("StaffId");
+                    b.HasIndex("CustomerId");
+                    b.HasIndex("CreatedBy");
+                    b.HasIndex("TenantId", "RequestId").IsUnique().HasDatabaseName("IX_salon_appt_request");
+                    b.HasIndex("TenantId", "StaffId", "Status", "StartUtc").HasDatabaseName("IX_salon_appt_staff_start");
+                    b.HasIndex("TenantId", "OutletId", "ChairId", "Status", "StartUtc").HasDatabaseName("IX_salon_appt_chair_start");
+                    b.HasIndex("TenantId", "OutletId", "StartUtc").HasDatabaseName("IX_salon_appt_outlet_start");
+                    b.ToTable("salon_appointments", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_salon_appointment_interval", "\"StartUtc\" < \"EndUtc\" AND \"EndUtc\" <= \"BlockedUntilUtc\"");
+                            t.HasCheckConstraint("CK_salon_appointment_status", "\"Status\" IN ('booked','cancelled')");
+                            t.HasCheckConstraint("CK_salon_appointment_price", "\"Price\" >= 0");
+                        });
+                });
+
             modelBuilder.Entity("NeverfadePos.Api.Entities.RetailReturn", b =>
                 {
                     b.Property<Guid>("Id")
@@ -3705,6 +3747,16 @@ namespace NeverfadePos.Api.Migrations
                     b.Navigation("RestaurantOrder");
 
                     b.Navigation("Tenant");
+                });
+
+            modelBuilder.Entity("NeverfadePos.Api.Entities.SalonAppointment", b =>
+                {
+                    b.HasOne("NeverfadePos.Api.Entities.Tenant", null).WithMany().HasForeignKey("TenantId").OnDelete(DeleteBehavior.Restrict).IsRequired();
+                    b.HasOne("NeverfadePos.Api.Entities.Outlet", null).WithMany().HasForeignKey("OutletId").OnDelete(DeleteBehavior.Restrict).IsRequired();
+                    b.HasOne("NeverfadePos.Api.Entities.Product", null).WithMany().HasForeignKey("ProductId").OnDelete(DeleteBehavior.Restrict).IsRequired();
+                    b.HasOne("NeverfadePos.Api.Entities.Karyawan", null).WithMany().HasForeignKey("StaffId").OnDelete(DeleteBehavior.Restrict).IsRequired();
+                    b.HasOne("NeverfadePos.Api.Entities.Customer", null).WithMany().HasForeignKey("CustomerId").OnDelete(DeleteBehavior.Restrict).IsRequired();
+                    b.HasOne("NeverfadePos.Api.Entities.User", null).WithMany().HasForeignKey("CreatedBy").OnDelete(DeleteBehavior.Restrict).IsRequired();
                 });
 
             modelBuilder.Entity("NeverfadePos.Api.Entities.RestaurantTable", b =>
