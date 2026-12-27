@@ -1757,6 +1757,8 @@ namespace NeverfadePos.Api.Migrations
                     b.Property<DateTime>("StartUtc").HasColumnType("timestamp with time zone");
                     b.Property<DateTime>("EndUtc").HasColumnType("timestamp with time zone");
                     b.Property<DateTime>("BlockedUntilUtc").HasColumnType("timestamp with time zone");
+                    b.Property<decimal?>("CommissionPercentSnapshot").HasPrecision(5, 2).HasColumnType("numeric(5,2)");
+                    b.Property<decimal?>("CommissionAmount").HasPrecision(18, 2).HasColumnType("numeric(18,2)");
                     b.Property<Guid?>("TransactionId").HasColumnType("uuid");
                     b.Property<string>("CheckoutJson").HasColumnType("text");
                     b.Property<DateTime?>("ActualStartUtc").HasColumnType("timestamp with time zone");

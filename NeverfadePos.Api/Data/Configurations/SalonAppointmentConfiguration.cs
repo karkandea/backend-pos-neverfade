@@ -20,6 +20,8 @@ public sealed class SalonAppointmentConfiguration : IEntityTypeConfiguration<Sal
         b.HasIndex(x=>new{x.TenantId,x.OutletId,x.ChairId,x.Status,x.StartUtc}).HasDatabaseName("IX_salon_appt_chair_start");
         b.HasIndex(x=>new{x.TenantId,x.OutletId,x.StartUtc}).HasDatabaseName("IX_salon_appt_outlet_start");
         b.Property(x=>x.Price).HasPrecision(18,2);
+        b.Property(x=>x.CommissionPercentSnapshot).HasPrecision(5,2);
+        b.Property(x=>x.CommissionAmount).HasPrecision(18,2);
         b.Property(x=>x.RequestHash).HasMaxLength(64);
         b.Property(x=>x.ProductName).HasMaxLength(200);
         b.Property(x=>x.StaffName).HasMaxLength(200);

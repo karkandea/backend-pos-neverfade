@@ -20,6 +20,8 @@ public sealed class SalonAppointment : BaseEntity
     public DateTime BlockedUntilUtc {get;set;}
     public decimal Price {get;set;}
     public string Status {get;set;} = "booked";
+    public decimal? CommissionPercentSnapshot {get;set;}
+    public decimal? CommissionAmount {get;set;}
     public Guid? TransactionId {get;set;}
     public string? CheckoutJson {get;set;}
     public DateTime? ActualStartUtc {get;set;}

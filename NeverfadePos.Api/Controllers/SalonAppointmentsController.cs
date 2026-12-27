@@ -86,7 +86,7 @@ public sealed class SalonAppointmentsController(AppDbContext db,CurrentUser acto
     [HttpGet("waitlist")]
     public async Task<IActionResult> Waitlist([FromQuery] DateOnly date,CancellationToken ct)
     {
-        var (_,_,zone)=await Context(ct);
+        var (config,_,zone)=await Context(ct);
         ValidateDate(date,zone,false);
         var rows=await db.SalonWaitlist.AsNoTracking().Where(x=>x.TenantId==TenantId && x.OutletId==OutletId && x.Date==date)
             .OrderBy(x=>x.CreatedAt).ThenBy(x=>x.Id).ToListAsync(ct);
@@ -153,7 +153,7 @@ public sealed class SalonAppointmentsController(AppDbContext db,CurrentUser acto
     public async Task<IActionResult> WalkInSlots([FromQuery] Guid productId,[FromQuery] Guid staffId,
         [FromQuery] Guid chairId,CancellationToken ct)
     {
-        var (_,_,zone)=await Context(ct);
+        var (config,_,zone)=await Context(ct);
         var date=DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow,zone));
         return Ok((await Calculate(date,productId,staffId,chairId,ct,walkIn:true)).View);
     }
@@ -165,7 +165,7 @@ public sealed class SalonAppointmentsController(AppDbContext db,CurrentUser acto
     [HttpGet]
     public async Task<IActionResult> List([FromQuery] DateOnly date,CancellationToken ct)
     {
-        var (_,_,zone)=await Context(ct);
+        var (config,_,zone)=await Context(ct);
         ValidateDate(date,zone,false);
         var (from,to)=DayRange(date,zone);
         var rows=await db.SalonAppointments.AsNoTracking().Where(x=>x.OutletId==OutletId &&
@@ -206,7 +206,7 @@ public sealed class SalonAppointmentsController(AppDbContext db,CurrentUser acto
             if(queue.ProductId!=request.ProductId || queue.CustomerId!=request.CustomerId)
                 throw Invalid("SALON_WAITLIST_MISMATCH","Jasa dan pelanggan harus sesuai antrean.");
         }
-        var (_,_,zone)=await Context(ct);
+        var (config,_,zone)=await Context(ct);
         var date=DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(utc,zone));
         if(queue is not null && queue.Date!=date)throw Invalid("SALON_DATE_INVALID","Tanggal antrean tidak sesuai.");
         if(walkIn && date!=DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow,zone)))
@@ -221,7 +221,8 @@ public sealed class SalonAppointmentsController(AppDbContext db,CurrentUser acto
         var appointment=new SalonAppointment{TenantId=TenantId,OutletId=OutletId,CreatedBy=ActorId,
             RequestId=request.RequestId,RequestHash=hash,ProductId=product.Id,StaffId=staff.Id,ChairId=chair.Id,CustomerId=customer.Id,
             ProductName=product.Nama,StaffName=staff.Nama,ChairCode=chair.Code,CustomerName=customer.Nama,
-            StartUtc=slot.StartUtc,EndUtc=slot.EndUtc,BlockedUntilUtc=slot.BlockedUntilUtc,Price=view.Price};
+            StartUtc=slot.StartUtc,EndUtc=slot.EndUtc,BlockedUntilUtc=slot.BlockedUntilUtc,Price=view.Price,
+            CommissionPercentSnapshot=config.Services.Single(x=>x.ProductId==product.Id).CommissionPercent};
         db.SalonAppointments.Add(appointment);
         if(queue is not null)
         {
@@ -270,7 +271,7 @@ public sealed class SalonAppointmentsController(AppDbContext db,CurrentUser acto
             ??throw new TenantApiException(404,"SALON_APPOINTMENT_NOT_FOUND","Booking tidak ditemukan.");
         if(row.Status!="booked" || row.StartUtc<=DateTime.UtcNow)
             throw Conflict("SALON_RESCHEDULE_UNAVAILABLE","Booking tidak dapat dijadwal ulang.");
-        var (_,_,zone)=await Context(ct);
+        var (config,_,zone)=await Context(ct);
         var date=DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(utc,zone));
         var (view,product,staff,chair)=await Calculate(date,row.ProductId,request.StaffId,request.ChairId,ct,id);
         if(view.ConfigurationVersion!=request.ConfigurationVersion || view.Price!=request.ExpectedPrice)
@@ -282,7 +283,8 @@ public sealed class SalonAppointmentsController(AppDbContext db,CurrentUser acto
         var replacement=new SalonAppointment{TenantId=TenantId,OutletId=OutletId,CreatedBy=ActorId,
             RequestId=request.RequestId,RequestHash=hash,ProductId=product.Id,StaffId=staff.Id,ChairId=chair.Id,CustomerId=row.CustomerId,
             ProductName=product.Nama,StaffName=staff.Nama,ChairCode=chair.Code,CustomerName=row.CustomerName,
-            StartUtc=slot.StartUtc,EndUtc=slot.EndUtc,BlockedUntilUtc=slot.BlockedUntilUtc,Price=view.Price};
+            StartUtc=slot.StartUtc,EndUtc=slot.EndUtc,BlockedUntilUtc=slot.BlockedUntilUtc,Price=view.Price,
+            CommissionPercentSnapshot=config.Services.Single(x=>x.ProductId==product.Id).CommissionPercent};
         row.Status="rescheduled";
         db.SalonAppointments.Add(replacement);
         db.TenantAuditEvents.Add(new TenantAuditEvent{TenantId=TenantId,ActorUserId=ActorId,EventType="SALON_RESCHEDULED",

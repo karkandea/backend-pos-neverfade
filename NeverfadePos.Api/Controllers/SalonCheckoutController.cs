@@ -104,6 +104,7 @@ public sealed class SalonCheckoutController(AppDbContext db,CurrentUser actor,IO
             RequestId=attempt.RequestId,ActorUserId=ActorId,Kind="sale",Amount=row.Price,TransactionId=sale.Id,
             Reason="Pembayaran salon"});
         row.TransactionId=sale.Id;
+        row.CommissionAmount=row.CommissionPercentSnapshot is decimal rate ? SalonCommissionRules.Calculate(row.Price,rate) : null;
         row.CheckoutJson=JsonSerializer.Serialize(attempt with{ConfirmedAt=now,TransactionId=sale.Id});
         Audit("SALON_CHECKOUT_CONFIRMED",new {appointmentId=id,transactionId=sale.Id,attempt.RequestId,total=row.Price});
         await db.SaveChangesAsync(ct);

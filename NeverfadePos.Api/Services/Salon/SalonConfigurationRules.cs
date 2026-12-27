@@ -21,7 +21,7 @@ internal static class SalonConfigurationRules
             throw Invalid();
         var profiles=input.Services.Select(x=>{
             if(!products.Contains(x.ProductId) || x.DurationMinutes is <5 or >480 ||
-                x.BufferMinutes is <0 or >120 || x.StaffIds is null ||
+                x.BufferMinutes is <0 or >120 || x.CommissionPercent is <0m or >100m || decimal.Round(x.CommissionPercent,2)!=x.CommissionPercent || x.StaffIds is null ||
                 x.StaffIds.Length>100 || x.StaffIds.Distinct().Count()!=x.StaffIds.Length ||
                 x.StaffIds.Any(id=>!staff.Contains(id)))throw Invalid();
             return x with {StaffIds=x.StaffIds.OrderBy(id=>id).ToArray()};
