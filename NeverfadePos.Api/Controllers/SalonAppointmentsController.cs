@@ -49,7 +49,7 @@ public sealed class SalonAppointmentsController(AppDbContext db,CurrentUser acto
     }
 
     private async Task<(SalonSlotView View,Product Product,Karyawan Staff,SalonChair Chair)> Calculate(
-        DateOnly date,Guid productId,Guid staffId,Guid chairId,CancellationToken ct,Guid? excludeId=null)
+        DateOnly date,Guid productId,Guid staffId,Guid chairId,CancellationToken ct,Guid? excludeId=null,bool walkIn=false)
     {
         var (config,version,zone)=await Context(ct);
         ValidateDate(date,zone,true);
@@ -69,7 +69,9 @@ public sealed class SalonAppointmentsController(AppDbContext db,CurrentUser acto
         var occupied=await db.SalonAppointments.AsNoTracking().Where(x=>x.TenantId==TenantId && x.Status=="booked" && (!excludeId.HasValue || x.Id!=excludeId.Value) &&
             x.StartUtc<to && x.BlockedUntilUtc>from &&
             (x.StaffId==staffId || x.OutletId==OutletId && x.ChairId==chairId)).ToListAsync(ct);
-        var slots=SalonCalendarRules.Slots(date,zone,profile,weekly,exception,DateTime.UtcNow,occupied);
+        var now=DateTime.UtcNow;
+        var slots=SalonCalendarRules.Slots(date,zone,profile,weekly,exception,now,occupied);
+        if(walkIn) slots=slots.Take(1).ToList();
         return (new(version,zone.Id,product.HargaJual,slots),product,staff,chair);
     }
 
@@ -77,6 +79,15 @@ public sealed class SalonAppointmentsController(AppDbContext db,CurrentUser acto
     public async Task<IActionResult> Slots([FromQuery] DateOnly date,[FromQuery] Guid productId,
         [FromQuery] Guid staffId,[FromQuery] Guid chairId,CancellationToken ct)
         =>Ok((await Calculate(date,productId,staffId,chairId,ct)).View);
+
+    [HttpGet("walk-in/slots")]
+    public async Task<IActionResult> WalkInSlots([FromQuery] Guid productId,[FromQuery] Guid staffId,
+        [FromQuery] Guid chairId,CancellationToken ct)
+    {
+        var (_,_,zone)=await Context(ct);
+        var date=DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow,zone));
+        return Ok((await Calculate(date,productId,staffId,chairId,ct,walkIn:true)).View);
+    }
 
     private static object Receipt(SalonAppointment x)=>new {x.Id,x.RequestId,x.ProductId,x.StaffId,x.ChairId,x.CustomerId,
         x.ProductName,x.StaffName,x.ChairCode,x.CustomerName,x.StartUtc,x.EndUtc,x.BlockedUntilUtc,
@@ -94,17 +105,23 @@ public sealed class SalonAppointmentsController(AppDbContext db,CurrentUser acto
     }
 
     [HttpPost]
-    public async Task<IActionResult> Create(CreateSalonAppointment request,CancellationToken ct)
+    public Task<IActionResult> Create(CreateSalonAppointment request,CancellationToken ct)=>CreateCore(request,false,ct);
+
+    [HttpPost("walk-in")]
+    public Task<IActionResult> WalkIn(CreateSalonAppointment request,CancellationToken ct)=>CreateCore(request,true,ct);
+
+    private async Task<IActionResult> CreateCore(CreateSalonAppointment request,bool walkIn,CancellationToken ct)
     {
         if(request.RequestId==Guid.Empty || request.CustomerId==Guid.Empty)
             throw Invalid("SALON_REQUEST_INVALID","Referensi booking dan pelanggan wajib.");
         var utc=request.Start.UtcDateTime;
-        var hash=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new {
+        var payload=JsonSerializer.Serialize(new {
             OutletId,ActorId,request.ProductId,request.StaffId,request.ChairId,request.CustomerId,
-            utc,request.ConfigurationVersion,request.ExpectedPrice}))));
+            utc,request.ConfigurationVersion,request.ExpectedPrice});
+        var hash=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(walkIn?"walk-in:"+payload:payload)));
         await using var tx=db.Database.IsRelational()?await db.Database.BeginTransactionAsync(ct):null;
         await TenantStockLock.AcquireAsync(db,TenantId,ct);
-        var previous=await db.SalonAppointments.AsNoTracking().SingleOrDefaultAsync(x=>x.RequestId==request.RequestId,ct);
+        var previous=await db.SalonAppointments.AsNoTracking().SingleOrDefaultAsync(x=>x.TenantId==TenantId && x.RequestId==request.RequestId,ct);
         if(previous is not null)
         {
             if(previous.OutletId!=OutletId || previous.CreatedBy!=ActorId || previous.RequestHash!=hash)
@@ -113,7 +130,9 @@ public sealed class SalonAppointmentsController(AppDbContext db,CurrentUser acto
         }
         var (_,_,zone)=await Context(ct);
         var date=DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(utc,zone));
-        var (view,product,staff,chair)=await Calculate(date,request.ProductId,request.StaffId,request.ChairId,ct);
+        if(walkIn && date!=DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow,zone)))
+            throw Invalid("SALON_DATE_INVALID","Walk-in hanya untuk hari ini.");
+        var (view,product,staff,chair)=await Calculate(date,request.ProductId,request.StaffId,request.ChairId,ct,walkIn:walkIn);
         if(view.ConfigurationVersion!=request.ConfigurationVersion || view.Price!=request.ExpectedPrice)
             throw Conflict("SALON_QUOTE_STALE","Konfigurasi atau harga berubah. Cek slot kembali.");
         var slot=view.Slots.SingleOrDefault(x=>x.StartUtc==utc);
@@ -125,7 +144,7 @@ public sealed class SalonAppointmentsController(AppDbContext db,CurrentUser acto
             ProductName=product.Nama,StaffName=staff.Nama,ChairCode=chair.Code,CustomerName=customer.Nama,
             StartUtc=slot.StartUtc,EndUtc=slot.EndUtc,BlockedUntilUtc=slot.BlockedUntilUtc,Price=view.Price};
         db.SalonAppointments.Add(appointment);
-        db.TenantAuditEvents.Add(new TenantAuditEvent{TenantId=TenantId,ActorUserId=ActorId,EventType="SALON_BOOKED",
+        db.TenantAuditEvents.Add(new TenantAuditEvent{TenantId=TenantId,ActorUserId=ActorId,EventType=walkIn?"SALON_WALK_IN_BOOKED":"SALON_BOOKED",
             Metadata=JsonSerializer.Serialize(new {appointmentId=appointment.Id,outletId=OutletId,appointment.RequestId,
                 appointment.StaffId,appointment.ChairId,appointment.StartUtc,appointment.BlockedUntilUtc})});
         await db.SaveChangesAsync(ct);
