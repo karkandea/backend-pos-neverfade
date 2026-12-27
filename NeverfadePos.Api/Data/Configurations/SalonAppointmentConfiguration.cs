@@ -13,6 +13,8 @@ public sealed class SalonAppointmentConfiguration : IEntityTypeConfiguration<Sal
             t.HasCheckConstraint("CK_salon_appointment_price","\"Price\" >= 0");
         });
         b.HasKey(x=>x.Id);
+        b.HasIndex(x=>x.TransactionId).IsUnique();
+        b.HasOne<Transaction>().WithMany().HasForeignKey(x=>x.TransactionId).OnDelete(DeleteBehavior.Restrict);
         b.HasIndex(x=>new{x.TenantId,x.RequestId}).IsUnique().HasDatabaseName("IX_salon_appt_request");
         b.HasIndex(x=>new{x.TenantId,x.StaffId,x.Status,x.StartUtc}).HasDatabaseName("IX_salon_appt_staff_start");
         b.HasIndex(x=>new{x.TenantId,x.OutletId,x.ChairId,x.Status,x.StartUtc}).HasDatabaseName("IX_salon_appt_chair_start");

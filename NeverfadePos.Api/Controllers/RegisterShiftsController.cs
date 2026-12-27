@@ -11,6 +11,7 @@ using NeverfadePos.Api.Services.Outlet;
 using NeverfadePos.Api.Services.Sales;
 using NeverfadePos.Api.Services.Restaurant;
 using NeverfadePos.Api.Services.Laundry;
+using NeverfadePos.Api.Services.Salon;
 
 namespace NeverfadePos.Api.Controllers;
 
@@ -184,6 +185,8 @@ public sealed class RegisterShiftsController(AppDbContext db, CurrentUser actor,
             (d.ConfirmedAt is null && d.ShiftId==shift.Id || d.Settlement is {ConfirmedAt:null} a && a.ShiftId==shift.Id ||
                 d.Refund is {ConfirmedAt:null} r && r.ShiftId==shift.Id)))
             throw Conflict("SHIFT_CASH_ATTEMPT_PENDING","Selesaikan DP laundry yang belum pasti sebelum menutup shift.");
+        if(await SalonCheckoutRules.HasPendingAsync(db,shift.Id,ct))
+            throw Conflict("SHIFT_CASH_ATTEMPT_PENDING","Selesaikan pembayaran salon yang belum pasti sebelum menutup shift.");
         var fullPlans=await db.LaundryWorkOrders.AsNoTracking().Where(x=>x.OutletId==OutletId && x.FullPaymentJson!=null)
             .Select(x=>x.FullPaymentJson).ToListAsync(ct);
         if(fullPlans.Any(json=>LaundryDepositRules.ReadFullPayment(json) is {ConfirmedAt:null} f && f.ShiftId==shift.Id))

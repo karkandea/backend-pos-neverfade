@@ -160,7 +160,7 @@ public sealed class SalonAppointmentsController(AppDbContext db,CurrentUser acto
 
     private static object Receipt(SalonAppointment x)=>new {x.Id,x.RequestId,x.ProductId,x.StaffId,x.ChairId,x.CustomerId,
         x.ProductName,x.StaffName,x.ChairCode,x.CustomerName,x.StartUtc,x.EndUtc,x.BlockedUntilUtc,
-        x.Price,x.Status,x.ActualStartUtc,x.ActualEndUtc,x.CancellationReason,x.CancelledAt,x.CreatedAt};
+        x.Price,x.Status,x.TransactionId,x.ActualStartUtc,x.ActualEndUtc,x.CancellationReason,x.CancelledAt,x.CreatedAt};
 
     [HttpGet]
     public async Task<IActionResult> List([FromQuery] DateOnly date,CancellationToken ct)

@@ -1757,6 +1757,8 @@ namespace NeverfadePos.Api.Migrations
                     b.Property<DateTime>("StartUtc").HasColumnType("timestamp with time zone");
                     b.Property<DateTime>("EndUtc").HasColumnType("timestamp with time zone");
                     b.Property<DateTime>("BlockedUntilUtc").HasColumnType("timestamp with time zone");
+                    b.Property<Guid?>("TransactionId").HasColumnType("uuid");
+                    b.Property<string>("CheckoutJson").HasColumnType("text");
                     b.Property<DateTime?>("ActualStartUtc").HasColumnType("timestamp with time zone");
                     b.Property<DateTime?>("ActualEndUtc").HasColumnType("timestamp with time zone");
                     b.Property<DateTime?>("CancelledAt").HasColumnType("timestamp with time zone");
@@ -1769,6 +1771,7 @@ namespace NeverfadePos.Api.Migrations
                     b.Property<string>("CancellationReason").HasMaxLength(200).HasColumnType("character varying(200)");
                     b.Property<decimal>("Price").HasPrecision(18, 2).HasColumnType("numeric(18,2)");
                     b.HasKey("Id");
+                    b.HasIndex("TransactionId").IsUnique();
                     b.HasIndex("OutletId");
                     b.HasIndex("ProductId");
                     b.HasIndex("StaffId");
@@ -3790,6 +3793,7 @@ namespace NeverfadePos.Api.Migrations
                     b.HasOne("NeverfadePos.Api.Entities.Karyawan", null).WithMany().HasForeignKey("StaffId").OnDelete(DeleteBehavior.Restrict).IsRequired();
                     b.HasOne("NeverfadePos.Api.Entities.Customer", null).WithMany().HasForeignKey("CustomerId").OnDelete(DeleteBehavior.Restrict).IsRequired();
                     b.HasOne("NeverfadePos.Api.Entities.User", null).WithMany().HasForeignKey("CreatedBy").OnDelete(DeleteBehavior.Restrict).IsRequired();
+                    b.HasOne("NeverfadePos.Api.Entities.Transaction", null).WithMany().HasForeignKey("TransactionId").OnDelete(DeleteBehavior.Restrict);
                 });
 
             modelBuilder.Entity("NeverfadePos.Api.Entities.RestaurantTable", b =>
