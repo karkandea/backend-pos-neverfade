@@ -66,8 +66,8 @@ public sealed class SalonAppointmentsController(AppDbContext db,CurrentUser acto
         var (from,to)=DayRange(date,zone);
         // Staff conflicts are tenant-wide, whereas chairs are scoped to their outlet.
         // Return only slot times, never another outlet's customer or appointment details.
-        var occupied=await db.SalonAppointments.AsNoTracking().Where(x=>x.TenantId==TenantId && x.Status=="booked" && (!excludeId.HasValue || x.Id!=excludeId.Value) &&
-            x.StartUtc<to && x.BlockedUntilUtc>from &&
+        var occupied=await db.SalonAppointments.AsNoTracking().Where(x=>x.TenantId==TenantId && (x.Status=="booked" || x.Status=="in_service" || x.Status=="completed") && (!excludeId.HasValue || x.Id!=excludeId.Value) &&
+            x.StartUtc<to && (x.Status=="in_service" || x.BlockedUntilUtc>from) &&
             (x.StaffId==staffId || x.OutletId==OutletId && x.ChairId==chairId)).ToListAsync(ct);
         var now=DateTime.UtcNow;
         var slots=SalonCalendarRules.Slots(date,zone,profile,weekly,exception,now,occupied);
@@ -160,7 +160,7 @@ public sealed class SalonAppointmentsController(AppDbContext db,CurrentUser acto
 
     private static object Receipt(SalonAppointment x)=>new {x.Id,x.RequestId,x.ProductId,x.StaffId,x.ChairId,x.CustomerId,
         x.ProductName,x.StaffName,x.ChairCode,x.CustomerName,x.StartUtc,x.EndUtc,x.BlockedUntilUtc,
-        x.Price,x.Status,x.CancellationReason,x.CancelledAt,x.CreatedAt};
+        x.Price,x.Status,x.ActualStartUtc,x.ActualEndUtc,x.CancellationReason,x.CancelledAt,x.CreatedAt};
 
     [HttpGet]
     public async Task<IActionResult> List([FromQuery] DateOnly date,CancellationToken ct)
@@ -169,7 +169,7 @@ public sealed class SalonAppointmentsController(AppDbContext db,CurrentUser acto
         ValidateDate(date,zone,false);
         var (from,to)=DayRange(date,zone);
         var rows=await db.SalonAppointments.AsNoTracking().Where(x=>x.OutletId==OutletId &&
-            x.StartUtc<to && x.BlockedUntilUtc>from).OrderBy(x=>x.StartUtc).ThenBy(x=>x.Id).ToListAsync(ct);
+            x.StartUtc<to && (x.BlockedUntilUtc>from || x.Status=="in_service")).OrderBy(x=>x.StartUtc).ThenBy(x=>x.Id).ToListAsync(ct);
         return Ok(new {timeZone=zone.Id,appointments=rows.Select(Receipt).ToList()});
     }
 
@@ -291,6 +291,44 @@ public sealed class SalonAppointmentsController(AppDbContext db,CurrentUser acto
         await db.SaveChangesAsync(ct);
         if(tx is not null)await tx.CommitAsync(ct);
         return Ok(Receipt(replacement));
+    }
+
+    [HttpPost("{id:guid}/start")]
+    public Task<IActionResult> StartService(Guid id,CancellationToken ct)=>TransitionService(id,true,ct);
+
+    [HttpPost("{id:guid}/complete")]
+    public Task<IActionResult> CompleteService(Guid id,CancellationToken ct)=>TransitionService(id,false,ct);
+
+    private async Task<IActionResult> TransitionService(Guid id,bool start,CancellationToken ct)
+    {
+        await using var tx=db.Database.IsRelational()?await db.Database.BeginTransactionAsync(ct):null;
+        await TenantStockLock.AcquireAsync(db,TenantId,ct);
+        var row=await db.SalonAppointments.SingleOrDefaultAsync(x=>x.Id==id && x.TenantId==TenantId && x.OutletId==OutletId,ct)
+            ??throw new TenantApiException(404,"SALON_APPOINTMENT_NOT_FOUND","Booking tidak ditemukan.");
+        var now=DateTime.UtcNow;
+        if(start)
+        {
+            if(row.ActualStartUtc.HasValue && row.Status is "in_service" or "completed")return Ok(Receipt(row));
+            if(row.Status!="booked" || now<row.StartUtc || now>=row.EndUtc)
+                throw Conflict("SALON_START_UNAVAILABLE","Layanan hanya dapat dimulai dalam waktu booking.");
+            if(await db.SalonAppointments.AnyAsync(x=>x.TenantId==TenantId && x.Id!=id &&
+                x.Status=="in_service" && (x.StaffId==row.StaffId || x.OutletId==OutletId && x.ChairId==row.ChairId),ct))
+                throw Conflict("SALON_RESOURCE_BUSY","Stylist atau kursi masih melayani pelanggan lain.");
+            row.ActualStartUtc=now;row.Status="in_service";
+        }
+        else
+        {
+            if(row.Status=="completed")return Ok(Receipt(row));
+            if(row.Status!="in_service" || !row.ActualStartUtc.HasValue || now<row.ActualStartUtc.Value)
+                throw Conflict("SALON_COMPLETE_UNAVAILABLE","Layanan belum dimulai.");
+            row.ActualEndUtc=now;row.Status="completed";
+        }
+        db.TenantAuditEvents.Add(new TenantAuditEvent{TenantId=TenantId,ActorUserId=ActorId,
+            EventType=start?"SALON_SERVICE_STARTED":"SALON_SERVICE_COMPLETED",
+            Metadata=JsonSerializer.Serialize(new {appointmentId=id,outletId=OutletId,at=now})});
+        await db.SaveChangesAsync(ct);
+        if(tx is not null)await tx.CommitAsync(ct);
+        return Ok(Receipt(row));
     }
 
     [HttpPost("{id:guid}/cancel")]

@@ -60,4 +60,12 @@ public sealed class SalonCalendarTests
         Assert.Contains(slots,x=>x.StartUtc==Utc(2));
         Assert.DoesNotContain(slots,x=>x.StartUtc==Utc(3));
     }
+    [Fact]
+    public void UnfinishedServiceBlocksNewSlotsEvenAfterPlannedEnd()
+    {
+        var active=new SalonAppointment{Status="in_service",StartUtc=Utc(1),EndUtc=Utc(1,30),BlockedUntilUtc=Utc(1,45)};
+        Assert.Empty(SalonCalendarRules.Slots(Day,Zone,Profile,Weekly(),null,Utc(2),[active]));
+        active.Status="completed";
+        Assert.NotEmpty(SalonCalendarRules.Slots(Day,Zone,Profile,Weekly(),null,Utc(2),[active]));
+    }
 }

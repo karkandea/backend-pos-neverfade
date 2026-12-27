@@ -49,7 +49,7 @@ internal static class SalonCalendarRules
             var utc=TimeZoneInfo.ConvertTimeToUtc(local,zone);
             var serviceUtc=TimeZoneInfo.ConvertTimeToUtc(serviceEnd,zone);
             var blockedUtc=TimeZoneInfo.ConvertTimeToUtc(blocked,zone);
-            if(utc<nowUtc || rows.Any(x=>x.Status=="booked"&&Overlaps(utc,blockedUtc,x.StartUtc,x.BlockedUntilUtc)))continue;
+            if(utc<nowUtc || rows.Any(x=>x.Status=="in_service" || (x.Status=="booked" || x.Status=="completed") && Overlaps(utc,blockedUtc,x.StartUtc,x.BlockedUntilUtc)))continue;
             slots.Add(new(utc,serviceUtc,blockedUtc));
         }
         return slots;

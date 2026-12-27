@@ -1757,6 +1757,8 @@ namespace NeverfadePos.Api.Migrations
                     b.Property<DateTime>("StartUtc").HasColumnType("timestamp with time zone");
                     b.Property<DateTime>("EndUtc").HasColumnType("timestamp with time zone");
                     b.Property<DateTime>("BlockedUntilUtc").HasColumnType("timestamp with time zone");
+                    b.Property<DateTime?>("ActualStartUtc").HasColumnType("timestamp with time zone");
+                    b.Property<DateTime?>("ActualEndUtc").HasColumnType("timestamp with time zone");
                     b.Property<DateTime?>("CancelledAt").HasColumnType("timestamp with time zone");
                     b.Property<string>("RequestHash").IsRequired().HasMaxLength(64).HasColumnType("character varying(64)");
                     b.Property<string>("ProductName").IsRequired().HasMaxLength(200).HasColumnType("character varying(200)");
@@ -1779,7 +1781,7 @@ namespace NeverfadePos.Api.Migrations
                     b.ToTable("salon_appointments", null, t =>
                         {
                             t.HasCheckConstraint("CK_salon_appointment_interval", "\"StartUtc\" < \"EndUtc\" AND \"EndUtc\" <= \"BlockedUntilUtc\"");
-                            t.HasCheckConstraint("CK_salon_appointment_status", "\"Status\" IN ('booked','cancelled','rescheduled')");
+                            t.HasCheckConstraint("CK_salon_appointment_status", "\"Status\" IN ('booked','cancelled','rescheduled','in_service','completed')");
                             t.HasCheckConstraint("CK_salon_appointment_price", "\"Price\" >= 0");
                         });
                 });

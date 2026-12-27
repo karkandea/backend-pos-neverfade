@@ -9,7 +9,7 @@ public sealed class SalonAppointmentConfiguration : IEntityTypeConfiguration<Sal
     {
         b.ToTable("salon_appointments",t=>{
             t.HasCheckConstraint("CK_salon_appointment_interval","\"StartUtc\" < \"EndUtc\" AND \"EndUtc\" <= \"BlockedUntilUtc\"");
-            t.HasCheckConstraint("CK_salon_appointment_status","\"Status\" IN ('booked','cancelled','rescheduled')");
+            t.HasCheckConstraint("CK_salon_appointment_status","\"Status\" IN ('booked','cancelled','rescheduled','in_service','completed')");
             t.HasCheckConstraint("CK_salon_appointment_price","\"Price\" >= 0");
         });
         b.HasKey(x=>x.Id);

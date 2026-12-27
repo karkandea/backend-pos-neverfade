@@ -17,7 +17,7 @@ internal static class SalonScheduleGuard
     {
         var now=DateTime.UtcNow;
         var bookings=await db.SalonAppointments.AsNoTracking()
-            .Where(x=>x.TenantId==tenantId && x.StaffId==staffId && x.Status=="booked" && x.BlockedUntilUtc>now)
+            .Where(x=>x.TenantId==tenantId && x.StaffId==staffId && (x.Status=="in_service" || x.Status=="booked" && x.BlockedUntilUtc>now))
             .ToListAsync(ct);
         if(bookings.Count==0)return;
         var weekly=proposedWeekly??await db.EmployeeWeeklySchedules.AsNoTracking()
@@ -41,7 +41,7 @@ internal static class SalonScheduleGuard
     {
         var now=DateTime.UtcNow;
         if(await db.SalonAppointments.AsNoTracking().AnyAsync(x=>x.TenantId==tenantId &&
-            x.StaffId==staffId && x.Status=="booked" && x.BlockedUntilUtc>now,ct))
+            x.StaffId==staffId && (x.Status=="in_service" || x.Status=="booked" && x.BlockedUntilUtc>now),ct))
             throw new TenantApiException(409,"SALON_STAFF_SCHEDULE_CONFLICT",
                 "Karyawan masih memiliki booking aktif. Selesaikan atau jadwal ulang terlebih dahulu.");
     }
