@@ -12,6 +12,18 @@ internal static class SalonCalendarRules
     // employee scheduling supports outlet time zones.
     public static bool SupportedZone(string zone) => zone is "Asia/Jakarta" or "SE Asia Standard Time";
 
+    public static bool FitsSchedule(SalonAppointment booking,TimeZoneInfo zone,
+        EmployeeWeeklySchedule? weekly,EmployeeScheduleException? exception)
+    {
+        var schedule=AttendanceStatusRules.ResolveSchedule(weekly,exception);
+        if(!schedule.IsScheduled || schedule.StartTime is not TimeOnly from ||
+            schedule.EndTime is not TimeOnly to || to<=from) return false;
+        var start=TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(booking.StartUtc,DateTimeKind.Utc),zone);
+        var end=TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(booking.BlockedUntilUtc,DateTimeKind.Utc),zone);
+        return start.Date==end.Date && end>start &&
+            TimeOnly.FromDateTime(start)>=from && TimeOnly.FromDateTime(end)<=to;
+    }
+
     public static List<SalonSlot> Slots(DateOnly date,TimeZoneInfo zone,SalonServiceProfile profile,
         EmployeeWeeklySchedule? weekly,EmployeeScheduleException? exception,DateTime nowUtc,
         IEnumerable<SalonAppointment> occupied)

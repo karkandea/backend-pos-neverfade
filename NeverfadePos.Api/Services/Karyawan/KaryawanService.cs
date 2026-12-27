@@ -2,6 +2,8 @@ using Microsoft.EntityFrameworkCore;
 using NeverfadePos.Api.Auth;
 using NeverfadePos.Api.Data;
 using NeverfadePos.Api.DTOs.Karyawan;
+using NeverfadePos.Api.Services.Salon;
+using NeverfadePos.Api.Services.Sales;
 using KaryawanEntity = NeverfadePos.Api.Entities.Karyawan;
 
 namespace NeverfadePos.Api.Services.Karyawan;
@@ -67,10 +69,15 @@ public sealed class KaryawanService(
 
     public async Task<KaryawanDto> UpdateAsync(Guid id, UpdateKaryawanDto request, CancellationToken cancellationToken = default)
     {
+        var tenantId = currentUser.TenantId ?? throw new UnauthorizedAccessException();
+        await using var tx = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        await TenantStockLock.AcquireAsync(db, tenantId, cancellationToken);
         var entity = await db.Karyawans
             .FirstOrDefaultAsync(x => x.Id == id, cancellationToken)
             ?? throw new KeyNotFoundException("Karyawan tidak ditemukan.");
 
+        if (request.Status != "aktif")
+            await SalonScheduleGuard.EnsureNoActiveBookingsAsync(db, tenantId, id, cancellationToken);
         entity.Nama = request.Nama;
         entity.Jabatan = request.Jabatan;
         entity.Telepon = request.Telepon;
@@ -98,17 +105,23 @@ public sealed class KaryawanService(
         }
 
         await db.SaveChangesAsync(cancellationToken);
+        if (tx is not null) await tx.CommitAsync(cancellationToken);
         return await GetByIdAsync(id, cancellationToken);
     }
 
     public async Task DeleteAsync(Guid id, CancellationToken cancellationToken = default)
     {
+        var tenantId = currentUser.TenantId ?? throw new UnauthorizedAccessException();
+        await using var tx = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        await TenantStockLock.AcquireAsync(db, tenantId, cancellationToken);
         var entity = await db.Karyawans
             .FirstOrDefaultAsync(x => x.Id == id, cancellationToken)
             ?? throw new KeyNotFoundException("Karyawan tidak ditemukan.");
 
+        await SalonScheduleGuard.EnsureNoActiveBookingsAsync(db, tenantId, id, cancellationToken);
         db.Karyawans.Remove(entity);
         await db.SaveChangesAsync(cancellationToken);
+        if (tx is not null) await tx.CommitAsync(cancellationToken);
     }
 
     private static System.Linq.Expressions.Expression<Func<KaryawanEntity, KaryawanDto>> MapToDto()

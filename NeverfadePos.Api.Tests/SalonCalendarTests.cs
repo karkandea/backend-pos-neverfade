@@ -40,4 +40,24 @@ public sealed class SalonCalendarTests
         var slots=SalonCalendarRules.Slots(Day,Zone,Profile,Weekly(),null,Utc(2,1),[]);
         Assert.Equal(Utc(2,15),slots[0].StartUtc);
     }
+    [Fact]
+    public void ScheduleChangeMustPreserveEntireBookedIntervalIncludingBuffer()
+    {
+        var booking=new SalonAppointment{StartUtc=Utc(2),EndUtc=Utc(2,30),BlockedUntilUtc=Utc(2,45)};
+        Assert.True(SalonCalendarRules.FitsSchedule(booking,Zone,Weekly(),null));
+        Assert.False(SalonCalendarRules.FitsSchedule(booking,Zone,Weekly(),new(){Type="leave"}));
+        Assert.False(SalonCalendarRules.FitsSchedule(booking,Zone,Weekly(),new(){Type="changed_shift",StartTime=new(9,0),EndTime=new(9,30)}));
+        Assert.True(SalonCalendarRules.FitsSchedule(booking,Zone,null,new(){Type="changed_shift",StartTime=new(9,0),EndTime=new(9,45)}));
+        Assert.False(SalonCalendarRules.FitsSchedule(booking,Zone,null,null));
+    }
+
+    [Fact]
+    public void RescheduledHistoryDoesNotOccupySlots()
+    {
+        var old=new SalonAppointment{Status="rescheduled",StartUtc=Utc(2),EndUtc=Utc(2,30),BlockedUntilUtc=Utc(2,45)};
+        var replacement=new SalonAppointment{Status="booked",StartUtc=Utc(3),EndUtc=Utc(3,30),BlockedUntilUtc=Utc(3,45)};
+        var slots=SalonCalendarRules.Slots(Day,Zone,Profile,Weekly(),null,Utc(0),[old,replacement]);
+        Assert.Contains(slots,x=>x.StartUtc==Utc(2));
+        Assert.DoesNotContain(slots,x=>x.StartUtc==Utc(3));
+    }
 }

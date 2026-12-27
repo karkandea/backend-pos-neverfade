@@ -4,6 +4,8 @@ using NeverfadePos.Api.Auth;
 using NeverfadePos.Api.Data;
 using NeverfadePos.Api.DTOs.Attendance;
 using NeverfadePos.Api.Entities;
+using NeverfadePos.Api.Services.Salon;
+using NeverfadePos.Api.Services.Sales;
 using AbsensiEntity = NeverfadePos.Api.Entities.Absensi;
 
 namespace NeverfadePos.Api.Services.Attendance;
@@ -112,6 +114,15 @@ internal sealed class AttendanceManagementService(
             ValidateScheduleDay(day.IsWorkingDay, day.StartTime, day.EndTime);
 
         var tenantId = currentUser.TenantId ?? throw new UnauthorizedAccessException();
+        await using var tx = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        await TenantStockLock.AcquireAsync(db, tenantId, cancellationToken);
+        var proposed = request.Days.Select(day => new EmployeeWeeklySchedule
+        {
+            TenantId = tenantId, KaryawanId = karyawanId, DayOfWeek = day.DayOfWeek,
+            IsWorkingDay = day.IsWorkingDay, StartTime = day.IsWorkingDay ? day.StartTime : null,
+            EndTime = day.IsWorkingDay ? day.EndTime : null
+        }).ToList();
+        await SalonScheduleGuard.EnsureCompatibleAsync(db, tenantId, karyawanId, proposed, null, null, cancellationToken);
         var existing = await db.EmployeeWeeklySchedules
             .Where(x => x.KaryawanId == karyawanId)
             .ToListAsync(cancellationToken);
@@ -132,6 +143,7 @@ internal sealed class AttendanceManagementService(
 
         AddAudit("EMPLOYEE_SCHEDULE_REPLACED", new { karyawanId, dayCount = request.Days.Count });
         await db.SaveChangesAsync(cancellationToken);
+        if (tx is not null) await tx.CommitAsync(cancellationToken);
         return await GetWeeklyScheduleAsync(karyawanId, cancellationToken);
     }
 
@@ -179,6 +191,14 @@ internal sealed class AttendanceManagementService(
             ValidateScheduleDay(true, request.StartTime, request.EndTime);
 
         var tenantId = currentUser.TenantId ?? throw new UnauthorizedAccessException();
+        await using var tx = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        await TenantStockLock.AcquireAsync(db, tenantId, cancellationToken);
+        var proposed = new EmployeeScheduleException
+        {
+            TenantId = tenantId, KaryawanId = request.KaryawanId, Date = request.Date,
+            Type = request.Type, StartTime = request.StartTime, EndTime = request.EndTime
+        };
+        await SalonScheduleGuard.EnsureCompatibleAsync(db, tenantId, request.KaryawanId, null, request.Date, proposed, cancellationToken);
         var entity = await db.EmployeeScheduleExceptions
             .FirstOrDefaultAsync(
                 x => x.KaryawanId == request.KaryawanId && x.Date == request.Date,
@@ -208,6 +228,7 @@ internal sealed class AttendanceManagementService(
         });
         await db.SaveChangesAsync(cancellationToken);
 
+        if (tx is not null) await tx.CommitAsync(cancellationToken);
         return new ScheduleExceptionDto
         {
             Id = entity.Id,
@@ -222,9 +243,13 @@ internal sealed class AttendanceManagementService(
 
     public async Task DeleteExceptionAsync(Guid id, CancellationToken cancellationToken = default)
     {
+        var tenantId = currentUser.TenantId ?? throw new UnauthorizedAccessException();
+        await using var tx = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        await TenantStockLock.AcquireAsync(db, tenantId, cancellationToken);
         var entity = await db.EmployeeScheduleExceptions
             .FirstOrDefaultAsync(x => x.Id == id, cancellationToken)
             ?? throw new KeyNotFoundException("Pengecualian jadwal tidak ditemukan.");
+        await SalonScheduleGuard.EnsureCompatibleAsync(db, tenantId, entity.KaryawanId, null, entity.Date, null, cancellationToken);
         db.EmployeeScheduleExceptions.Remove(entity);
         AddAudit("EMPLOYEE_SCHEDULE_EXCEPTION_DELETED", new
         {
@@ -233,6 +258,7 @@ internal sealed class AttendanceManagementService(
             date = entity.Date.ToString("yyyy-MM-dd")
         });
         await db.SaveChangesAsync(cancellationToken);
+        if (tx is not null) await tx.CommitAsync(cancellationToken);
     }
 
     public async Task<AttendanceDashboardDto> GetDashboardAsync(
