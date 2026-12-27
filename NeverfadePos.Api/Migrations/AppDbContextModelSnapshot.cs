@@ -1784,6 +1784,37 @@ namespace NeverfadePos.Api.Migrations
                         });
                 });
 
+            modelBuilder.Entity("NeverfadePos.Api.Entities.SalonWaitlistEntry", b =>
+                {
+                    b.Property<Guid>("Id").ValueGeneratedOnAdd().HasColumnType("uuid");
+                    b.Property<Guid>("TenantId").HasColumnType("uuid");
+                    b.Property<Guid>("OutletId").HasColumnType("uuid");
+                    b.Property<Guid>("ProductId").HasColumnType("uuid");
+                    b.Property<Guid>("CustomerId").HasColumnType("uuid");
+                    b.Property<Guid>("CreatedBy").HasColumnType("uuid");
+                    b.Property<Guid>("RequestId").HasColumnType("uuid");
+                    b.Property<Guid?>("AppointmentId").HasColumnType("uuid");
+                    b.Property<DateOnly>("Date").HasColumnType("date");
+                    b.Property<DateTime>("CreatedAt").HasColumnType("timestamp with time zone");
+                    b.Property<string>("Status").IsRequired().HasMaxLength(20).HasColumnType("character varying(20)");
+                    b.Property<string>("ProductName").IsRequired().HasMaxLength(200).HasColumnType("character varying(200)");
+                    b.Property<string>("CustomerName").IsRequired().HasMaxLength(200).HasColumnType("character varying(200)");
+                    b.HasKey("Id");
+                    b.HasIndex("AppointmentId").IsUnique();
+                    b.HasIndex("OutletId");
+                    b.HasIndex("ProductId");
+                    b.HasIndex("CustomerId");
+                    b.HasIndex("CreatedBy");
+                    b.HasIndex("TenantId","RequestId").IsUnique();
+                    b.HasIndex("TenantId","OutletId","Date","CustomerId","ProductId").IsUnique().HasFilter("\"Status\" = 'waiting'");
+                    b.HasIndex("TenantId","OutletId","Date","Status","CreatedAt");
+                    b.ToTable("salon_waitlist", null, t =>
+                    {
+                        t.HasCheckConstraint("CK_salon_waitlist_status", "\"Status\" IN ('waiting','cancelled','booked')");
+                        t.HasCheckConstraint("CK_salon_waitlist_link", "(\"Status\" = 'booked') = (\"AppointmentId\" IS NOT NULL)");
+                    });
+                });
+
             modelBuilder.Entity("NeverfadePos.Api.Entities.RetailReturn", b =>
                 {
                     b.Property<Guid>("Id")
@@ -3776,6 +3807,16 @@ namespace NeverfadePos.Api.Migrations
                     b.Navigation("Outlet");
 
                     b.Navigation("Tenant");
+                });
+
+            modelBuilder.Entity("NeverfadePos.Api.Entities.SalonWaitlistEntry", b =>
+                {
+                    b.HasOne("NeverfadePos.Api.Entities.Tenant", null).WithMany().HasForeignKey("TenantId").OnDelete(DeleteBehavior.Restrict).IsRequired();
+                    b.HasOne("NeverfadePos.Api.Entities.Outlet", null).WithMany().HasForeignKey("OutletId").OnDelete(DeleteBehavior.Restrict).IsRequired();
+                    b.HasOne("NeverfadePos.Api.Entities.Product", null).WithMany().HasForeignKey("ProductId").OnDelete(DeleteBehavior.Restrict).IsRequired();
+                    b.HasOne("NeverfadePos.Api.Entities.Customer", null).WithMany().HasForeignKey("CustomerId").OnDelete(DeleteBehavior.Restrict).IsRequired();
+                    b.HasOne("NeverfadePos.Api.Entities.User", null).WithMany().HasForeignKey("CreatedBy").OnDelete(DeleteBehavior.Restrict).IsRequired();
+                    b.HasOne("NeverfadePos.Api.Entities.SalonAppointment", null).WithMany().HasForeignKey("AppointmentId").OnDelete(DeleteBehavior.Restrict);
                 });
 
             modelBuilder.Entity("NeverfadePos.Api.Entities.RetailReturn", b =>

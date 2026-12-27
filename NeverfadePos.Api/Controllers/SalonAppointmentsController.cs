@@ -80,6 +80,75 @@ public sealed class SalonAppointmentsController(AppDbContext db,CurrentUser acto
         [FromQuery] Guid staffId,[FromQuery] Guid chairId,CancellationToken ct)
         =>Ok((await Calculate(date,productId,staffId,chairId,ct)).View);
 
+    private static object QueueReceipt(SalonWaitlistEntry x)=>new {x.Id,x.RequestId,x.ProductId,x.CustomerId,
+        x.ProductName,x.CustomerName,x.Date,x.Status,x.AppointmentId,x.CreatedAt};
+
+    [HttpGet("waitlist")]
+    public async Task<IActionResult> Waitlist([FromQuery] DateOnly date,CancellationToken ct)
+    {
+        var (_,_,zone)=await Context(ct);
+        ValidateDate(date,zone,false);
+        var rows=await db.SalonWaitlist.AsNoTracking().Where(x=>x.TenantId==TenantId && x.OutletId==OutletId && x.Date==date)
+            .OrderBy(x=>x.CreatedAt).ThenBy(x=>x.Id).ToListAsync(ct);
+        return Ok(rows.Select(QueueReceipt));
+    }
+
+    [HttpPost("waitlist")]
+    public async Task<IActionResult> JoinWaitlist(JoinSalonWaitlist request,CancellationToken ct)
+    {
+        if(request.RequestId==Guid.Empty || request.CustomerId==Guid.Empty)
+            throw Invalid("SALON_REQUEST_INVALID","Referensi antrean dan pelanggan wajib.");
+        await using var tx=db.Database.IsRelational()?await db.Database.BeginTransactionAsync(ct):null;
+        await TenantStockLock.AcquireAsync(db,TenantId,ct);
+        var previous=await db.SalonWaitlist.AsNoTracking().SingleOrDefaultAsync(x=>x.TenantId==TenantId && x.RequestId==request.RequestId,ct);
+        if(previous is not null)
+        {
+            if(previous.OutletId!=OutletId || previous.CreatedBy!=ActorId || previous.ProductId!=request.ProductId || previous.CustomerId!=request.CustomerId)
+                throw Conflict("SALON_REQUEST_REUSED","Referensi antrean sudah digunakan.");
+            return Ok(QueueReceipt(previous));
+        }
+        var (config,_,zone)=await Context(ct);
+        var today=DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow,zone));
+        var product=await db.Products.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==request.ProductId && x.Active &&
+            x.Type==ProductTypes.Service && !x.TracksStock && x.HargaJual>=0,ct);
+        if(product is null || !config.Services.Any(x=>x.ProductId==request.ProductId))
+            throw Invalid("SALON_RESOURCE_INVALID","Jasa tidak tersedia.");
+        var customer=await db.Customers.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==request.CustomerId,ct)
+            ??throw Invalid("SALON_CUSTOMER_INVALID","Pelanggan tidak ditemukan.");
+        if(await db.SalonWaitlist.AnyAsync(x=>x.TenantId==TenantId && x.OutletId==OutletId && x.Date==today &&
+            x.CustomerId==customer.Id && x.ProductId==product.Id && x.Status=="waiting",ct))
+            throw Conflict("SALON_WAITLIST_DUPLICATE","Pelanggan sudah mengantre untuk jasa ini.");
+        var entry=new SalonWaitlistEntry{TenantId=TenantId,OutletId=OutletId,CreatedBy=ActorId,RequestId=request.RequestId,
+            Date=today,ProductId=product.Id,CustomerId=customer.Id,ProductName=product.Nama,CustomerName=customer.Nama};
+        db.SalonWaitlist.Add(entry);
+        db.TenantAuditEvents.Add(new TenantAuditEvent{TenantId=TenantId,ActorUserId=ActorId,EventType="SALON_WAITLIST_JOINED",
+            Metadata=JsonSerializer.Serialize(new {entryId=entry.Id,outletId=OutletId})});
+        await db.SaveChangesAsync(ct);
+        if(tx is not null)await tx.CommitAsync(ct);
+        return Ok(QueueReceipt(entry));
+    }
+
+    [HttpPost("waitlist/{id:guid}/cancel")]
+    public async Task<IActionResult> CancelWaitlist(Guid id,CancellationToken ct)
+    {
+        await using var tx=db.Database.IsRelational()?await db.Database.BeginTransactionAsync(ct):null;
+        await TenantStockLock.AcquireAsync(db,TenantId,ct);
+        var entry=await db.SalonWaitlist.SingleOrDefaultAsync(x=>x.TenantId==TenantId && x.OutletId==OutletId && x.Id==id,ct)
+            ??throw new TenantApiException(404,"SALON_WAITLIST_NOT_FOUND","Antrean tidak ditemukan.");
+        if(entry.Status=="cancelled")return Ok(QueueReceipt(entry));
+        if(entry.Status!="waiting")throw Conflict("SALON_WAITLIST_CLOSED","Antrean sudah diproses.");
+        entry.Status="cancelled";
+        db.TenantAuditEvents.Add(new TenantAuditEvent{TenantId=TenantId,ActorUserId=ActorId,EventType="SALON_WAITLIST_CANCELLED",
+            Metadata=JsonSerializer.Serialize(new {entryId=id,outletId=OutletId})});
+        await db.SaveChangesAsync(ct);
+        if(tx is not null)await tx.CommitAsync(ct);
+        return Ok(QueueReceipt(entry));
+    }
+
+    [HttpPost("waitlist/{id:guid}/book")]
+    public Task<IActionResult> BookWaitlist(Guid id,CreateSalonAppointment request,CancellationToken ct)
+        =>CreateCore(request,true,ct,id);
+
     [HttpGet("walk-in/slots")]
     public async Task<IActionResult> WalkInSlots([FromQuery] Guid productId,[FromQuery] Guid staffId,
         [FromQuery] Guid chairId,CancellationToken ct)
@@ -110,7 +179,7 @@ public sealed class SalonAppointmentsController(AppDbContext db,CurrentUser acto
     [HttpPost("walk-in")]
     public Task<IActionResult> WalkIn(CreateSalonAppointment request,CancellationToken ct)=>CreateCore(request,true,ct);
 
-    private async Task<IActionResult> CreateCore(CreateSalonAppointment request,bool walkIn,CancellationToken ct)
+    private async Task<IActionResult> CreateCore(CreateSalonAppointment request,bool walkIn,CancellationToken ct,Guid? queueId=null)
     {
         if(request.RequestId==Guid.Empty || request.CustomerId==Guid.Empty)
             throw Invalid("SALON_REQUEST_INVALID","Referensi booking dan pelanggan wajib.");
@@ -118,7 +187,7 @@ public sealed class SalonAppointmentsController(AppDbContext db,CurrentUser acto
         var payload=JsonSerializer.Serialize(new {
             OutletId,ActorId,request.ProductId,request.StaffId,request.ChairId,request.CustomerId,
             utc,request.ConfigurationVersion,request.ExpectedPrice});
-        var hash=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(walkIn?"walk-in:"+payload:payload)));
+        var hash=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(queueId.HasValue?"waitlist:"+queueId.Value.ToString("D")+":"+payload:walkIn?"walk-in:"+payload:payload)));
         await using var tx=db.Database.IsRelational()?await db.Database.BeginTransactionAsync(ct):null;
         await TenantStockLock.AcquireAsync(db,TenantId,ct);
         var previous=await db.SalonAppointments.AsNoTracking().SingleOrDefaultAsync(x=>x.TenantId==TenantId && x.RequestId==request.RequestId,ct);
@@ -128,8 +197,18 @@ public sealed class SalonAppointmentsController(AppDbContext db,CurrentUser acto
                 throw Conflict("SALON_REQUEST_REUSED","Referensi booking sudah digunakan.");
             return Ok(Receipt(previous));
         }
+        SalonWaitlistEntry? queue=null;
+        if(queueId.HasValue)
+        {
+            queue=await db.SalonWaitlist.SingleOrDefaultAsync(x=>x.TenantId==TenantId && x.OutletId==OutletId && x.Id==queueId.Value,ct)
+                ??throw new TenantApiException(404,"SALON_WAITLIST_NOT_FOUND","Antrean tidak ditemukan.");
+            if(queue.Status!="waiting")throw Conflict("SALON_WAITLIST_CLOSED","Antrean sudah diproses.");
+            if(queue.ProductId!=request.ProductId || queue.CustomerId!=request.CustomerId)
+                throw Invalid("SALON_WAITLIST_MISMATCH","Jasa dan pelanggan harus sesuai antrean.");
+        }
         var (_,_,zone)=await Context(ct);
         var date=DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(utc,zone));
+        if(queue is not null && queue.Date!=date)throw Invalid("SALON_DATE_INVALID","Tanggal antrean tidak sesuai.");
         if(walkIn && date!=DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow,zone)))
             throw Invalid("SALON_DATE_INVALID","Walk-in hanya untuk hari ini.");
         var (view,product,staff,chair)=await Calculate(date,request.ProductId,request.StaffId,request.ChairId,ct,walkIn:walkIn);
@@ -144,6 +223,12 @@ public sealed class SalonAppointmentsController(AppDbContext db,CurrentUser acto
             ProductName=product.Nama,StaffName=staff.Nama,ChairCode=chair.Code,CustomerName=customer.Nama,
             StartUtc=slot.StartUtc,EndUtc=slot.EndUtc,BlockedUntilUtc=slot.BlockedUntilUtc,Price=view.Price};
         db.SalonAppointments.Add(appointment);
+        if(queue is not null)
+        {
+            queue.Status="booked";queue.AppointmentId=appointment.Id;
+            db.TenantAuditEvents.Add(new TenantAuditEvent{TenantId=TenantId,ActorUserId=ActorId,EventType="SALON_WAITLIST_BOOKED",
+                Metadata=JsonSerializer.Serialize(new {entryId=queue.Id,appointmentId=appointment.Id,outletId=OutletId})});
+        }
         db.TenantAuditEvents.Add(new TenantAuditEvent{TenantId=TenantId,ActorUserId=ActorId,EventType=walkIn?"SALON_WALK_IN_BOOKED":"SALON_BOOKED",
             Metadata=JsonSerializer.Serialize(new {appointmentId=appointment.Id,outletId=OutletId,appointment.RequestId,
                 appointment.StaffId,appointment.ChairId,appointment.StartUtc,appointment.BlockedUntilUtc})});

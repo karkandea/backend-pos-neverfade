@@ -6,3 +6,4 @@ public sealed record CreateSalonAppointment(Guid RequestId,Guid ProductId,Guid S
 public sealed record CancelSalonAppointment(string Reason);
 public sealed record RescheduleSalonAppointment(Guid RequestId,Guid StaffId,Guid ChairId,DateTimeOffset Start,
     string ConfigurationVersion,decimal ExpectedPrice);
+public sealed record JoinSalonWaitlist(Guid RequestId,Guid ProductId,Guid CustomerId);
