@@ -49,7 +49,7 @@ public sealed class SalonAppointmentsController(AppDbContext db,CurrentUser acto
     }
 
     private async Task<(SalonSlotView View,Product Product,Karyawan Staff,SalonChair Chair)> Calculate(
-        DateOnly date,Guid productId,Guid staffId,Guid chairId,CancellationToken ct)
+        DateOnly date,Guid productId,Guid staffId,Guid chairId,CancellationToken ct,Guid? excludeId=null)
     {
         var (config,version,zone)=await Context(ct);
         ValidateDate(date,zone,true);
@@ -66,7 +66,7 @@ public sealed class SalonAppointmentsController(AppDbContext db,CurrentUser acto
         var (from,to)=DayRange(date,zone);
         // Staff conflicts are tenant-wide, whereas chairs are scoped to their outlet.
         // Return only slot times, never another outlet's customer or appointment details.
-        var occupied=await db.SalonAppointments.AsNoTracking().Where(x=>x.Status=="booked" &&
+        var occupied=await db.SalonAppointments.AsNoTracking().Where(x=>x.TenantId==TenantId && x.Status=="booked" && (!excludeId.HasValue || x.Id!=excludeId.Value) &&
             x.StartUtc<to && x.BlockedUntilUtc>from &&
             (x.StaffId==staffId || x.OutletId==OutletId && x.ChairId==chairId)).ToListAsync(ct);
         var slots=SalonCalendarRules.Slots(date,zone,profile,weekly,exception,DateTime.UtcNow,occupied);
@@ -131,6 +131,62 @@ public sealed class SalonAppointmentsController(AppDbContext db,CurrentUser acto
         await db.SaveChangesAsync(ct);
         if(tx is not null)await tx.CommitAsync(ct);
         return Ok(Receipt(appointment));
+    }
+
+    [HttpGet("{id:guid}/reschedule-slots")]
+    public async Task<IActionResult> RescheduleSlots(Guid id,[FromQuery] DateOnly date,
+        [FromQuery] Guid staffId,[FromQuery] Guid chairId,CancellationToken ct)
+    {
+        var row=await db.SalonAppointments.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==id && x.TenantId==TenantId && x.OutletId==OutletId,ct)
+            ??throw new TenantApiException(404,"SALON_APPOINTMENT_NOT_FOUND","Booking tidak ditemukan.");
+        if(row.Status!="booked" || row.StartUtc<=DateTime.UtcNow)
+            throw Conflict("SALON_RESCHEDULE_UNAVAILABLE","Booking tidak dapat dijadwal ulang.");
+        return Ok((await Calculate(date,row.ProductId,staffId,chairId,ct,id)).View);
+    }
+
+    [HttpPost("{id:guid}/reschedule")]
+    public async Task<IActionResult> Reschedule(Guid id,RescheduleSalonAppointment request,CancellationToken ct)
+    {
+        if(request.RequestId==Guid.Empty)
+            throw Invalid("SALON_REQUEST_INVALID","Referensi jadwal ulang wajib.");
+        var utc=request.Start.UtcDateTime;
+        var hash=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new {
+            Operation="reschedule",id,OutletId,ActorId,request.StaffId,request.ChairId,
+            utc,request.ConfigurationVersion,request.ExpectedPrice}))));
+        await using var tx=db.Database.IsRelational()?await db.Database.BeginTransactionAsync(ct):null;
+        await TenantStockLock.AcquireAsync(db,TenantId,ct);
+        var previous=await db.SalonAppointments.AsNoTracking().SingleOrDefaultAsync(x=>x.TenantId==TenantId && x.RequestId==request.RequestId,ct);
+        if(previous is not null)
+        {
+            if(previous.OutletId!=OutletId || previous.CreatedBy!=ActorId || previous.RequestHash!=hash)
+                throw Conflict("SALON_REQUEST_REUSED","Referensi booking sudah digunakan.");
+            return Ok(Receipt(previous));
+        }
+        var row=await db.SalonAppointments.SingleOrDefaultAsync(x=>x.Id==id && x.TenantId==TenantId && x.OutletId==OutletId,ct)
+            ??throw new TenantApiException(404,"SALON_APPOINTMENT_NOT_FOUND","Booking tidak ditemukan.");
+        if(row.Status!="booked" || row.StartUtc<=DateTime.UtcNow)
+            throw Conflict("SALON_RESCHEDULE_UNAVAILABLE","Booking tidak dapat dijadwal ulang.");
+        var (_,_,zone)=await Context(ct);
+        var date=DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(utc,zone));
+        var (view,product,staff,chair)=await Calculate(date,row.ProductId,request.StaffId,request.ChairId,ct,id);
+        if(view.ConfigurationVersion!=request.ConfigurationVersion || view.Price!=request.ExpectedPrice)
+            throw Conflict("SALON_QUOTE_STALE","Konfigurasi atau harga berubah. Cek slot kembali.");
+        var slot=view.Slots.SingleOrDefault(x=>x.StartUtc==utc)
+            ??throw Conflict("SALON_SLOT_UNAVAILABLE","Slot tidak tersedia. Pilih alternatif.");
+        if(row.StartUtc==slot.StartUtc && row.StaffId==staff.Id && row.ChairId==chair.Id)
+            throw Invalid("SALON_RESCHEDULE_UNCHANGED","Pilih jadwal atau sumber daya yang berbeda.");
+        var replacement=new SalonAppointment{TenantId=TenantId,OutletId=OutletId,CreatedBy=ActorId,
+            RequestId=request.RequestId,RequestHash=hash,ProductId=product.Id,StaffId=staff.Id,ChairId=chair.Id,CustomerId=row.CustomerId,
+            ProductName=product.Nama,StaffName=staff.Nama,ChairCode=chair.Code,CustomerName=row.CustomerName,
+            StartUtc=slot.StartUtc,EndUtc=slot.EndUtc,BlockedUntilUtc=slot.BlockedUntilUtc,Price=view.Price};
+        row.Status="rescheduled";
+        db.SalonAppointments.Add(replacement);
+        db.TenantAuditEvents.Add(new TenantAuditEvent{TenantId=TenantId,ActorUserId=ActorId,EventType="SALON_RESCHEDULED",
+            Metadata=JsonSerializer.Serialize(new {appointmentId=id,replacementId=replacement.Id,outletId=OutletId,
+                oldStartUtc=row.StartUtc,newStartUtc=replacement.StartUtc,replacement.StaffId,replacement.ChairId,request.RequestId})});
+        await db.SaveChangesAsync(ct);
+        if(tx is not null)await tx.CommitAsync(ct);
+        return Ok(Receipt(replacement));
     }
 
     [HttpPost("{id:guid}/cancel")]
