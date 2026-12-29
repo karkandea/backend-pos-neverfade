@@ -195,7 +195,7 @@ public sealed class S0RealApiMatrix(ITestOutputHelper output)
             Assert.Equal(15, adjustments.Max(x => x.GetProperty("stok").GetInt32()));
             Assert.Equal(15, (await Call(owner, "GET", $"/api/products/{productId}")).GetProperty("stok").GetInt32());
             await Call(owner,"GET","/api/retail/catalog");
-            await Call(owner,"GET","/api/retail/returns");
+            await Call(owner,"GET","/api/retail/returns",expected:HttpStatusCode.BadRequest);
         }
         Guid? restaurantOrder=null,laundryOrder=null;
         if(mode=="food_beverage"){
@@ -221,6 +221,8 @@ public sealed class S0RealApiMatrix(ITestOutputHelper output)
         Assert.Equal(saleId,Id(replay));
         Assert.Equal(total,sale.GetProperty("total").GetDecimal());
         await Call(cashier,"GET",$"/api/transactions/{saleId}");
+        if (mode == "fashion_retail")
+            Assert.Empty((await Call(owner,"GET",$"/api/retail/returns?transactionId={saleId}")).EnumerateArray());
         await Call(owner,"GET","/api/laporan/summary");
         if (shiftId is Guid activeShift)
         {

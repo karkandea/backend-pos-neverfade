@@ -674,8 +674,14 @@ public sealed class RestaurantFnbTests
         var branchTable = await CreateTableAsync(owner, "S1-A1", "Branch A1");
         Assert.NotEqual(mainTable.Id, branchTable.Id);
         var branchOrder = await OpenOrderAsync(owner, branchTable.Id);
-        var add = await owner.PostAsJsonAsync($"/api/restaurant/orders/{branchOrder.Id}/items",
-            new { productId = product.Id, qty = 1, note = "" });
+        var item = new { productId = product.Id, qty = 1, note = "" };
+        var blocked = await owner.PostAsJsonAsync($"/api/restaurant/orders/{branchOrder.Id}/items", item);
+        Assert.Equal(HttpStatusCode.Conflict, blocked.StatusCode);
+        Assert.Contains("RESTAURANT_STOCK_INSUFFICIENT", await blocked.Content.ReadAsStringAsync());
+        var stock = await owner.PostAsJsonAsync("/api/stock-history", new
+        { produkId = product.Id, tipe = "masuk", jumlah = 10, keterangan = "Branch fixture stock" });
+        Assert.Equal(HttpStatusCode.OK, stock.StatusCode);
+        var add = await owner.PostAsJsonAsync($"/api/restaurant/orders/{branchOrder.Id}/items", item);
         Assert.Equal(HttpStatusCode.OK, add.StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await owner.PostAsync(
             $"/api/restaurant/orders/{branchOrder.Id}/send-to-kitchen", null)).StatusCode);

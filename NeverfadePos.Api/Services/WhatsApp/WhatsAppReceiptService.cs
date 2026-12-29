@@ -82,14 +82,14 @@ public sealed class WhatsAppReceiptService(
         {
             var device = GowaRoute.Device(config, outlet.TenantId, outlet.Id);
             var ready = device is not null && gowa?.Configured == true;
-            var connected = false;
+            var gowaConnected = false;
             if (ready)
             {
-                try { connected = await gowa!.ConnectedAsync(device!, cancellationToken); }
+                try { gowaConnected = await gowa!.ConnectedAsync(device!, cancellationToken); }
                 catch (Exception) when (!cancellationToken.IsCancellationRequested) { }
             }
-            return new WhatsAppReceiptAvailability(ready, connected,
-                connected ? "WORKING" : ready ? "DEVICE_OFFLINE" : "NOT_CONFIGURED", ready);
+            return new WhatsAppReceiptAvailability(ready, gowaConnected,
+                gowaConnected ? "WORKING" : ready ? "DEVICE_OFFLINE" : "NOT_CONFIGURED", ready);
         }
         var sender = await senderResolver.FindDefaultAsync(
             outlet.Id, cancellationToken);

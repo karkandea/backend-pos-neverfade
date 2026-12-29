@@ -14,7 +14,7 @@ namespace NeverfadePos.Api.Controllers;
 [AllowAnonymous]
 [Route("api/webhooks/gowa/{outletId:guid}")]
 public sealed class GowaAcknowledgementController(AppDbContext db, IConfiguration config,
-    ITrustedTenantExecutionScope trustedTenantScope) : ControllerBase
+    IServiceProvider services) : ControllerBase
 {
     [HttpPost]
     [RequestSizeLimit(32768)]
@@ -61,7 +61,9 @@ public sealed class GowaAcknowledgementController(AppDbContext db, IConfiguratio
                 .Select(x => x.GetString()!).Where(x => x.Length is > 0 and <= 220).Distinct().ToList();
             if (messageIds.Count == 0) return Ok();
 
-            using var tenant = trustedTenantScope.Begin(tenantId, "GOWA_SIGNED_ACK");
+            // Resolve the internal trusted scope only after the signed route has been validated.
+            using var tenant = services.GetRequiredService<ITrustedTenantExecutionScope>()
+                .Begin(tenantId, "GOWA_SIGNED_ACK");
             if (!await db.Outlets.AsNoTracking().AnyAsync(x => x.Id == outletId && x.Active, ct)) return NotFound();
             await using var tx = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync(ct) : null;
             await TenantStockLock.AcquireAsync(db, tenantId, ct);
