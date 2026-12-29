@@ -29,8 +29,13 @@ public sealed class S0RealApiMatrix(ITestOutputHelper output)
     private static string SafeConnection()
     {
         var c = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("NF_S0_TEST_DB"));
-        // Only the job-local Woodpecker fixture is allowed. Never use a host or app database.
-        if (c.Host != "s0-postgres" || c.Database != "neverfade_s0_ci" ||
+        // Woodpecker service DNS or an explicitly opted-in disposable hosted-CI
+        // loopback port. Never allow a standard host or application database.
+        var hostedFixture = Environment.GetEnvironmentVariable("CI") == "true" &&
+            Environment.GetEnvironmentVariable("NF_S0_HOSTED_FIXTURE") == "1" &&
+            c.Host == "127.0.0.1" && c.Port > 1024 && c.Port != 5432 &&
+            c.Password == "ci-fixture-only-not-a-secret";
+        if ((c.Host != "s0-postgres" && !hostedFixture) || c.Database != "neverfade_s0_ci" ||
             c.Username != "nf_s0_ci" || c.Pooling ||
             (!string.IsNullOrEmpty(c.SearchPath) && c.SearchPath != "public"))
             throw new InvalidOperationException("Refusing connection outside the CI-only fixture.");
