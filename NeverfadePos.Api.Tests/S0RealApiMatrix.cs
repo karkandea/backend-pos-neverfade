@@ -5,6 +5,8 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Configuration;
 using NeverfadePos.Api.Data;
@@ -55,6 +57,7 @@ public sealed class S0RealApiMatrix(ITestOutputHelper output)
                 ["Cors:AllowedOrigins"] = "https://localhost",
                 ["Mfa:EncryptionKey"] = Convert.ToBase64String(new byte[32]),
                 ["Payments:Mode"] = "Disabled", ["Bootstrap:Enabled"] = "false",
+                ["SalonCheckout:Ready"] = "false", ["SalonCheckout:EnabledTenantIds"] = "",
                 ["Gowa:Enabled"] = "false", ["Gowa:WorkerEnabled"] = "false", ["Gowa:WebhookEnabled"] = "false",
                 ["PlatformBootstrap:Enabled"] = "false"
             };
@@ -78,6 +81,39 @@ public sealed class S0RealApiMatrix(ITestOutputHelper output)
         var x=await Call(c,"POST",path,new {username,password});
         c.DefaultRequestHeaders.Authorization=new AuthenticationHeaderValue("Bearer",x.GetProperty("token").GetString());
     }
+    // A second disposable job-local database; never run downgrade against live data.
+    [S0PostgresFact]
+    [InlineData("20261130121140_S1PrivilegedPriceOverride")]
+    public async Task MigrationRehearsal(string productionSourceBaseline)
+    {
+        var connection = new NpgsqlConnectionStringBuilder(SafeConnection()) { Database = "neverfade_migration_ci" };
+        var options = new DbContextOptionsBuilder<AppDbContext>().UseNpgsql(connection.ConnectionString).Options;
+        await using var db = new AppDbContext(options);
+        var migrator = db.GetService<IMigrator>();
+        Assert.False(db.Database.HasPendingModelChanges());
+        var candidate = db.Database.GetMigrations().ToArray();
+        Assert.Contains(productionSourceBaseline, candidate);
+        await migrator.MigrateAsync(productionSourceBaseline);
+        Assert.Equal(productionSourceBaseline, (await db.Database.GetAppliedMigrationsAsync()).Last());
+
+        var marker = "migration-fixture-" + Guid.NewGuid().ToString("N");
+        db.PlatformUsers.Add(new PlatformUser {
+            Nama = "Synthetic migration marker", Username = marker,
+            PasswordHash = BCrypt.Net.BCrypt.HashPassword(Guid.NewGuid().ToString("N")), Role = "superadmin", Active = true
+        });
+        await db.SaveChangesAsync();
+        await migrator.MigrateAsync();
+        Assert.Equal(candidate, (await db.Database.GetAppliedMigrationsAsync()).ToArray());
+        Assert.True(await db.PlatformUsers.AnyAsync(x => x.Username == marker));
+        await migrator.MigrateAsync(productionSourceBaseline);
+        Assert.Equal(productionSourceBaseline, (await db.Database.GetAppliedMigrationsAsync()).Last());
+        Assert.True(await db.PlatformUsers.AnyAsync(x => x.Username == marker));
+        await migrator.MigrateAsync();
+        Assert.Equal(candidate, (await db.Database.GetAppliedMigrationsAsync()).ToArray());
+        Assert.True(await db.PlatformUsers.AnyAsync(x => x.Username == marker));
+        output.WriteLine("S2 source migration baseline -> candidate -> S2 -> candidate passed on disposable synthetic database.");
+    }
+
     [S0PostgresFact]
     [InlineData("general_retail")]
     [InlineData("fashion_retail")]
@@ -214,6 +250,60 @@ public sealed class S0RealApiMatrix(ITestOutputHelper output)
             laundryOrder=Id(await Call(cashier,"POST","/api/laundry/work-orders",new {customerId=customer,promisedAt=DateTime.UtcNow.AddHours(6),notes="synthetic",items=new[]{new{productId,quantity=1m}}}));
             await Call(cashier,"POST",$"/api/laundry/work-orders/{laundryOrder}/status",new {status="in_progress",reason=""});
             await Call(cashier,"POST",$"/api/laundry/work-orders/{laundryOrder}/status",new {status="ready",reason=""});
+        }
+        if (mode == "salon_barbershop")
+        {
+            // Tomorrow in the tenant's local timezone avoids real-time boundary flakiness.
+            var day = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow,
+                TimeZoneInfo.FindSystemTimeZoneById("Asia/Jakarta"))).AddDays(1);
+            var date = day.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+            var staff = Id(await Call(owner, "POST", "/api/karyawan", new {
+                nama = "Synthetic stylist", jabatan = "Stylist", tanggalMasuk = date, status = "aktif"
+            }));
+            await Call(owner, "PUT", $"/api/attendance/employees/{staff}/schedule", new {
+                days = new[] { new { dayOfWeek = (int)day.DayOfWeek, isWorkingDay = true, startTime = "09:00:00", endTime = "17:00:00" } }
+            });
+            var chair = Guid.NewGuid();
+            const string configPath = "/api/salon/configuration";
+            var before = await Call(owner, "GET", configPath);
+            await Call(owner, "PUT", configPath, new {
+                version = before.GetProperty("version").GetString(),
+                configuration = new {
+                    services = new[] { new { productId, durationMinutes = 30, bufferMinutes = 15, staffIds = new[] { staff }, commissionPercent = 10m } },
+                    chairs = new[] { new { id = chair, code = "CI-1", active = true } }
+                }
+            });
+            const string appointments = "/api/salon/appointments";
+            var slotsPath = $"{appointments}/slots?date={date}&productId={productId}&staffId={staff}&chairId={chair}";
+            var available = await Call(cashier, "GET", slotsPath);
+            var time = available.GetProperty("slots")[0].GetProperty("startUtc").GetDateTimeOffset();
+            var request = new {
+                requestId = Guid.NewGuid(), productId, staffId = staff, chairId = chair,
+                customerId = customer, start = time,
+                configurationVersion = available.GetProperty("configurationVersion").GetString(),
+                expectedPrice = available.GetProperty("price").GetDecimal()
+            };
+            var bookings = await Task.WhenAll(
+                Call(cashier, "POST", appointments, request),
+                Call(cashier, "POST", appointments, request));
+            var appointmentId = Id(bookings[0]);
+            Assert.Equal(appointmentId, Id(bookings[1]));
+            Assert.Equal("booked", bookings[0].GetProperty("status").GetString());
+            await Call(cashier, "POST", appointments, new {
+                requestId = Guid.NewGuid(), request.productId, request.staffId, request.chairId,
+                request.customerId, request.start, request.configurationVersion, request.expectedPrice
+            }, HttpStatusCode.Conflict);
+            var after = await Call(cashier, "GET", slotsPath);
+            Assert.DoesNotContain(after.GetProperty("slots").EnumerateArray(),
+                x => x.GetProperty("startUtc").GetDateTimeOffset() == time);
+            await Call(cashier, "POST", $"{appointments}/{appointmentId}/start", expected: HttpStatusCode.Conflict);
+            var checkout = await Call(cashier, "GET", $"{appointments}/{appointmentId}/checkout");
+            Assert.False(checkout.GetProperty("enabled").GetBoolean());
+            await Call(cashier, "POST", $"{appointments}/{appointmentId}/cancel", new { reason = "Synthetic cancellation" });
+            var reopened = await Call(cashier, "GET", slotsPath);
+            Assert.Contains(reopened.GetProperty("slots").EnumerateArray(),
+                x => x.GetProperty("startUtc").GetDateTimeOffset() == time);
+            output.WriteLine("Salon configuration, real PG booking replay, slot conflict, early-start rejection, disabled checkout and cancel/reopen passed.");
         }
         var quote=(await Call(cashier,"POST","/api/v2/sales/quotes",new {outletId=main,customerId=customer,lines=new[]{new{productId,variantId=variant,quantity=1m}}})).GetProperty("data");
         var total=quote.GetProperty("total").GetDecimal();
