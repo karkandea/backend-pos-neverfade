@@ -11,3 +11,4 @@ steps:
     timeout_in_minutes: 25
     artifact_paths:
       - "artifacts/backend-publish/**/*"
+      - "artifacts/migrations/**/*"

@@ -57,10 +57,14 @@ docker exec "$pg_id" psql -v ON_ERROR_STOP=1 -U postgres -d postgres -c "CREATE 
 docker exec "$pg_id" psql -v ON_ERROR_STOP=1 -U postgres -d postgres -c "CREATE DATABASE neverfade_migration_ci OWNER nf_s0_ci"
 export NF_S0_HOSTED_FIXTURE=1
 export NF_S0_TEST_DB="Host=127.0.0.1;Port=$pg_port;Database=neverfade_s0_ci;Username=nf_s0_ci;Password=ci-fixture-only-not-a-secret;Pooling=false;Timeout=5"
+mkdir -p artifacts/migrations
+export NF_S10_MIGRATION_SQL="$PWD/artifacts/migrations/s2-to-s10.sql"
 echo "=== MIGRATION REHEARSAL AND FIVE-MODE REAL API MATRIX ==="
 dotnet test NeverfadePos.Api.Tests/NeverfadePos.Api.Tests.csproj \
   --configuration Release --no-build --filter 'FullyQualifiedName~S0RealApiMatrix' --logger "console;verbosity=normal"
 
+test -s "$NF_S10_MIGRATION_SQL"
+test -s "$NF_S10_MIGRATION_SQL.history.txt"
 echo "=== PUBLISH ==="
 mkdir -p artifacts
 dotnet publish NeverfadePos.Api/NeverfadePos.Api.csproj \

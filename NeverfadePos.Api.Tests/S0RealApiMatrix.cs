@@ -111,6 +111,19 @@ public sealed class S0RealApiMatrix(ITestOutputHelper output)
         await migrator.MigrateAsync();
         Assert.Equal(candidate, (await db.Database.GetAppliedMigrationsAsync()).ToArray());
         Assert.True(await db.PlatformUsers.AnyAsync(x => x.Username == marker));
+        // Export the exact tested EF migration sequence; deploy with psql --single-transaction
+        // only after an isolated production-equivalent restore rehearsal verifies this script.
+        var migrationSqlPath = Environment.GetEnvironmentVariable("NF_S10_MIGRATION_SQL");
+        if (!string.IsNullOrWhiteSpace(migrationSqlPath))
+        {
+            Assert.True(Path.IsPathFullyQualified(migrationSqlPath));
+            var sql = migrator.GenerateScript(productionSourceBaseline, candidate.Last(),
+                MigrationsSqlGenerationOptions.NoTransactions);
+            Assert.Contains(candidate[^1], sql);
+            Directory.CreateDirectory(Path.GetDirectoryName(migrationSqlPath)!);
+            await File.WriteAllTextAsync(migrationSqlPath, sql);
+            await File.WriteAllLinesAsync(migrationSqlPath + ".history.txt", candidate);
+        }
         output.WriteLine("S2 source migration baseline -> candidate -> S2 -> candidate passed on disposable synthetic database.");
     }
 
